@@ -1,0 +1,30 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang lld
+      - name: Build the native engine and the WebAssembly module
+        run: make -B
+      - name: Engine, checker, decompressor and WebAssembly tests
+        run: make test
+      - name: The committed web/qe.wasm answers exactly like a fresh build
+        run: |
+          node tests/wasm_takeoff.mjs web/qe.wasm web/samples/*.pdf > "$RUNNER_TEMP/built.jsonl"
+          git checkout --quiet -- web/qe.wasm
+          node tests/wasm_takeoff.mjs web/qe.wasm web/samples/*.pdf > "$RUNNER_TEMP/committed.jsonl"
+          cmp "$RUNNER_TEMP/built.jsonl" "$RUNNER_TEMP/committed.jsonl"
