@@ -1,0 +1,13 @@
+{
+  "name": "Q-Engine blueprint takeoff",
+  "short_name": "Q-Engine",
+  "description": "Drop a blueprint PDF, get verified measurements. Runs entirely on your device.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f3f0e7",
+  "theme_color": "#0e2b47",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

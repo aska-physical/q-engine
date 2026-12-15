@@ -1,0 +1,17 @@
+# Build outputs. web/qe.wasm is the one exception: it is committed so the app
+# can be served straight from a checkout, and rebuilt by `make`.
+build/
+*.o
+__pycache__/
+*.pyc
+
+# No client drawings in git, ever. The only PDFs tracked are the synthetic
+# sample sheets drawn by tools/samples.py.
+*.pdf
+!web/samples/cottage.pdf
+!web/samples/drawing-set.pdf
+private-data/
+client-data/
+local-projects/
+*.xlsx
+*.xls

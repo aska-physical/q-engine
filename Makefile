@@ -1,0 +1,50 @@
+# q-engine: one freestanding C core, two targets.
+#
+#   make            native CLI (build/qe) and the WebAssembly module (web/qe.wasm)
+#   make test       engine, checker, decompressor and WebAssembly tests
+#   make test-ui    the interface, driven in a headless browser (needs Playwright)
+#   make samples    regenerate the demo sheets under web/samples
+#   make serve      serve the app at http://localhost:8000
+#
+# No -march and no fast-math anywhere: the native and WebAssembly builds are
+# required to produce bit-identical reports.
+
+CC      ?= cc
+CLANG   ?= clang
+PYTHON  ?= python3
+CFLAGS  := -std=c11 -O2 -Wall -Wextra -fno-strict-aliasing -ffp-contract=off -fno-math-errno
+WFLAGS  := --target=wasm32 $(CFLAGS) -ffreestanding -nostdlib -fvisibility=hidden \
+           -mbulk-memory -msign-ext -mnontrapping-fptoint -mmutable-globals
+WLINK   := -Wl,--no-entry -Wl,--export-dynamic -Wl,--stack-first -Wl,-z,stack-size=1048576 \
+           -Wl,--strip-all -Wl,--gc-sections
+CORE    := $(wildcard core/*.c core/*.h)
+
+all: build/qe web/qe.wasm
+
+build/qe: cli/main.c $(CORE)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L cli/main.c -o $@
+
+build/wasm_rt.o: core/wasm_rt.c
+	@mkdir -p build
+	$(CLANG) $(WFLAGS) -c $< -o $@
+
+web/qe.wasm: $(CORE) build/wasm_rt.o
+	$(CLANG) $(WFLAGS) $(WLINK) core/qe.c build/wasm_rt.o -o $@
+
+samples: build/qe
+	$(PYTHON) tools/samples.py web/samples
+
+test: all
+	$(PYTHON) -m unittest discover -s tests -v
+
+test-ui: all
+	node tests/ui_smoke.mjs
+
+serve: all
+	$(PYTHON) -m http.server 8000 --directory web
+
+clean:
+	rm -rf build web/qe.wasm
+
+.PHONY: all samples test test-ui serve clean

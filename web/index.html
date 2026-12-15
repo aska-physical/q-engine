@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Q-Engine blueprint takeoff</title>
+<meta name="claude:search" content="Q-Engine measures a floor plan from a blueprint PDF. Drop a vector PDF plotted from CAD and it reports floor area, wall length, rooms, doors and windows, each checked against the dimensions drawn on the sheet. The page looks like a drafting sheet with a title block of results beside the drawing. Also called a blueprint takeoff tool, plan measurer or quantity takeoff.">
+<meta name="description" content="Drop a blueprint PDF, get verified measurements: floor area, wall length, rooms, doors and windows. Runs entirely on your device.">
+<meta name="theme-color" content="#0e2b47">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="preload" href="fonts/jost.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app" id="app">
+
+  <header class="bar">
+    <a class="mark" href="./" aria-label="Q-Engine home">
+      <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true">
+        <path d="M5 5h22v15M5 5v22h15" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"/>
+        <path d="M27 20v7M27 27a7 7 0 0 0-7-7" fill="none" stroke="currentColor" stroke-width="1.3"/>
+      </svg>
+      <span>Q-Engine</span>
+    </a>
+    <p class="doc" id="doc" aria-live="polite"></p>
+    <div class="bar-tools">
+      <div class="seg" role="group" aria-label="Units">
+        <button type="button" id="units-imperial" data-units="imperial" aria-pressed="true">ft-in</button>
+        <button type="button" id="units-metric" data-units="metric" aria-pressed="false">m</button>
+      </div>
+      <button type="button" class="ghost icon" id="theme" aria-label="Switch between light and dark" title="Light / dark">
+        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg>
+      </button>
+      <button type="button" class="primary" id="open">Open a PDF</button>
+      <input type="file" id="file" accept="application/pdf,.pdf" hidden>
+    </div>
+  </header>
+
+  <main class="desk">
+    <section class="viewer" id="viewer" aria-label="Drawing">
+      <canvas id="sheet" tabindex="0" aria-label="The sheet as drawn. Drag to move, scroll or pinch to zoom."></canvas>
+      <div class="layers" role="group" aria-label="Show on drawing">
+        <button type="button" class="chip" id="layer-rooms" data-layer="rooms" aria-pressed="true">Rooms</button>
+        <button type="button" class="chip" id="layer-openings" data-layer="openings" aria-pressed="true">Doors &amp; windows</button>
+        <button type="button" class="chip" id="layer-dims" data-layer="dims" aria-pressed="false">Dimensions</button>
+      </div>
+      <div class="zoom" role="group" aria-label="Zoom">
+        <button type="button" class="ghost icon" id="zoom-out" aria-label="Zoom out">&minus;</button>
+        <button type="button" class="ghost" id="zoom-fit">Fit</button>
+        <button type="button" class="ghost icon" id="zoom-in" aria-label="Zoom in">+</button>
+      </div>
+      <nav class="sheets" id="sheets" aria-label="Sheets" hidden></nav>
+      <p class="preview-note" id="preview-note" hidden>Line work only. Text, images and fills on this sheet are not shown.</p>
+    </section>
+
+    <aside class="block" id="panel" aria-label="Measurements">
+
+      <section class="cell intro" id="intro">
+        <p class="label">Start here</p>
+        <p class="lead">Drop a blueprint PDF anywhere on this page.</p>
+        <p class="quiet">You are looking at a sample plan. Your own drawing is measured on this device and never uploaded.</p>
+        <p class="samples">
+          <button type="button" class="link" data-sample="samples/cottage.pdf" data-name="Sample cottage plan">Cottage plan</button>
+          <button type="button" class="link" data-sample="samples/drawing-set.pdf" data-name="Sample drawing set">3-sheet drawing set</button>
+        </p>
+      </section>
+
+      <section class="cell status" id="status" aria-live="polite">
+        <div class="stamp" id="stamp"><b id="stamp-word">Reading</b><i id="stamp-sub">please wait</i></div>
+        <div class="status-text">
+          <h1 id="headline">Reading the sheet</h1>
+          <p id="subline" class="quiet"></p>
+        </div>
+      </section>
+
+      <div id="accepted" hidden>
+        <section class="cell hero">
+          <p class="label">Floor area</p>
+          <p class="figure" id="area"><span class="num">0</span><span class="unit">sq ft</span></p>
+          <p class="quiet">Measured to wall centerlines</p>
+        </section>
+
+        <section class="grid">
+          <div class="cell" id="cell-walls">
+            <p class="label">Wall length</p>
+            <p class="value" id="walls">0</p>
+          </div>
+          <div class="cell">
+            <p class="label">Rooms</p>
+            <p class="value" id="room-count">0</p>
+          </div>
+          <button type="button" class="cell tap" id="cell-doors" data-kind="door">
+            <span class="label"><i class="key door"></i>Doors</span>
+            <span class="value" id="doors">0</span>
+          </button>
+          <button type="button" class="cell tap" id="cell-windows" data-kind="window">
+            <span class="label"><i class="key window"></i>Windows</span>
+            <span class="value" id="windows">0</span>
+          </button>
+          <button type="button" class="cell tap wide" id="cell-overall">
+            <span class="label">Overall size</span>
+            <span class="value" id="overall">0</span>
+          </button>
+          <div class="cell wide">
+            <p class="label">Scale on sheet</p>
+            <p class="value small" id="scale">-</p>
+          </div>
+        </section>
+
+        <section class="cell rooms">
+          <p class="label">Rooms</p>
+          <div class="table-wrap">
+            <table id="rooms">
+              <thead><tr><th scope="col">No.</th><th scope="col">Room</th><th scope="col" class="r">Area</th><th scope="col" class="r">Perimeter</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="cell">
+          <details id="proof">
+            <summary>How this was checked</summary>
+            <ol class="checks">
+              <li><b>Scale.</b> The scale in the title agrees with the graphic scale bar.</li>
+              <li><b>Dimensions.</b> Every dimension matches the distance between its witness lines, and the parts add up exactly to the overall.</li>
+              <li><b>Walls.</b> Every wall closes into a room. Rooms were traced two independent ways and both agree.</li>
+              <li><b>Totals.</b> A separate checker re-derived every area and perimeter from the certificate below.</li>
+            </ol>
+            <p class="quiet" id="speed"></p>
+            <p class="cert"><span class="label">Certificate</span><code id="cert-hash"></code></p>
+            <p class="actions"><button type="button" class="ghost" id="cert-copy">Copy certificate</button><button type="button" class="ghost needs-download" id="cert-save">Download certificate</button></p>
+          </details>
+        </section>
+
+        <section class="cell actions-cell">
+          <p class="actions">
+            <button type="button" class="ghost" id="copy">Copy summary</button>
+            <button type="button" class="ghost needs-download" id="csv">Download CSV</button>
+            <button type="button" class="ghost needs-download" id="print">Print</button>
+          </p>
+        </section>
+      </div>
+
+      <div id="review" hidden>
+        <section class="cell">
+          <p class="label">What happened</p>
+          <p class="lead" id="review-what"></p>
+          <p class="quiet" id="review-why"></p>
+        </section>
+        <section class="cell">
+          <p class="label">What to do</p>
+          <ul class="todo" id="review-todo"></ul>
+          <p class="actions" id="review-find-row"><button type="button" class="ghost" id="review-find">Show me where</button></p>
+        </section>
+        <section class="cell">
+          <details id="tech">
+            <summary>Technical details</summary>
+            <dl class="tech">
+              <dt>Stage</dt><dd id="tech-stage"></dd>
+              <dt>Reason</dt><dd id="tech-reason"></dd>
+              <dt>Strokes read</dt><dd id="tech-strokes"></dd>
+            </dl>
+            <div class="weight">
+              <label for="weight">Thinnest wall line, in points</label>
+              <div class="weight-row">
+                <input id="weight" type="number" min="0.05" max="5" step="0.01" value="0.62" inputmode="decimal">
+                <button type="button" class="ghost" id="retake">Measure again</button>
+              </div>
+              <p class="quiet">Lines at least this thick are read as walls. Lower it if your walls are drawn with a fine pen.</p>
+            </div>
+          </details>
+        </section>
+      </div>
+
+      <footer class="cell foot">
+        <p class="quiet">Q-Engine reports a number only when the drawing proves it. A sheet it cannot prove is sent back for review instead of guessed. Always confirm quantities before you order.</p>
+        <p class="quiet" id="version"></p>
+      </footer>
+    </aside>
+  </main>
+
+  <div class="drop" id="drop" hidden><div><b>Drop to measure</b><span>PDF plotted from CAD</span></div></div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</div>
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
