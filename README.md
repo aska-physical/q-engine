@@ -40,7 +40,7 @@ Each line of the **Quote** tab ties a measurement to a material: *outside walls 
 2. Waste, then the least the supplier will sell, then up to a whole pack. Lines for the same material on the same delivery are pooled first; deliveries never share a pack.
 3. Price, overhead, profit on top of overhead, tax, rounding. The money is worked out twice, two ways, and shown only if both agree to the cent.
 
-**Price lists** are CSV or JSON. The columns are described in [docs/ALPHA.md](docs/ALPHA.md); `web/samples/price-list.json` is a made-up example. It is the format of `rate_card.py` in blueprint-quote-engine, with one addition both now share: `order_multiple`, the pack size. A price list opened from CSV has no tax rate, so the app asks for one.
+**Price lists** are CSV or JSON. The columns are described in [docs/ALPHA.md](docs/ALPHA.md); `web/samples/price-list.json` is a made-up example. It is the format of `rate_card.py` in blueprint-quote-engine, with one addition both now share: `order_multiple`, the pack size. A price list opened from CSV has no tax rate, so the app asks for one, and keeps it when a newer list is loaded.
 
 **Recipes** remember which materials go with which measurement, so the next drawing starts filled in. A line that cannot find its measurement asks for it.
 
@@ -133,7 +133,11 @@ Run on this tree before it was pushed:
 | `tools/checker_parity.py`: `check.c` against the compiled Lean checker on mutated certificates | 3,612 certificates, 0 disagreements |
 | `make test`: 60 generated sheets against an independently computed answer key; 108 faulty sheets, none accepted; WebAssembly against native on 28 files, byte for byte; certificate tampering; truncated, garbage and bit-flipped files; inflate against zlib on 840 clean and damaged streams | 13 tests pass |
 | AddressSanitizer and UBSan over clean, faulty and hostile inputs | 691 runs, no findings |
-| `make test-ui`: the page in headless Chromium, desktop and phone | 22 checks pass |
+| `tools/quote_parity.py`: the app's prices against `quote_engine.py` on random price lists and orders, to the cent | 40,000 cases, 0 mismatches |
+| Pricing, scale, tracing and recipe rules, each on numbers worked out by hand | 64 tests pass |
+| `make test-ui`: the page in headless Chromium by real clicks and keys, desktop and phone: opening and drawing PDF pages, tracing to a printed quote, and every fault two rounds of hostile testing found | 482 checks pass |
+
+Not tried yet: Firefox, Safari, and a real phone. A price list has been through LibreOffice but not through Excel itself.
 
 The parity tools need a built checkout of the reference and are development aids. `make test` needs only Python 3 and Node. CI builds both targets and runs `make test` on every pull request.
 
@@ -158,14 +162,16 @@ core/      the engine (C11, freestanding); qe.h is its public API
 cli/       build/qe
 web/       the app: index.html, app.css, app.js, engine.js, worker.js, sw.js, qe.wasm
 formal/    Check.lean, the checker's specification
-tools/     sheetgen.py (test sheets with answer keys), samples.py, parity tools
-tests/     unit tests, inflate fuzzer, browser smoke test
+docs/      ALPHA.md, the guide for testers
+tools/     sheetgen.py (test sheets with answer keys), samples.py, parity tools, bundle.mjs (the one-file app)
+tests/     unit tests, inflate fuzzer, browser tests (quote_ui is the plain path, quote_edges the ways it goes wrong)
 ```
 
 ```sh
 make            # build/qe and web/qe.wasm (cc, clang with wasm-ld)
-make test       # engine tests
-make test-ui    # browser test (Playwright)
+make test       # engine, pricing and takeoff tests
+make test-ui    # browser tests (Playwright)
+make dist       # dist/q-engine-alpha.html
 make samples    # redraw web/samples
 ```
 

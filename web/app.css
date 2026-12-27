@@ -286,6 +286,7 @@ input::placeholder, textarea::placeholder { color: var(--ink-2); opacity: .75; }
 [aria-invalid="true"] { border-color: var(--redline); }
 [aria-disabled="true"], button:disabled { opacity: .5; cursor: default; }
 
+.keep-warn { margin: 0; padding: 10px 22px; background: var(--redline); color: var(--sheet); font-size: 14px; }
 .tabs { display: grid; grid-template-columns: 1fr 1fr; position: sticky; top: 0; z-index: 3; background: var(--sheet); border-bottom: 1px solid var(--ink); }
 .tabs button { min-height: 46px; padding: 0 16px; text-align: left; font-size: 15px; font-weight: 500; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tabs button + button { border-left: 1px solid var(--rule); }
@@ -392,7 +393,9 @@ dialog h2 { margin: 0; font-size: 18px; font-weight: 500; }
 #item-form { margin-top: 18px; border-top: 1px solid var(--ink); padding-top: 14px; }
 .form-error { color: var(--redline); font-size: 13.5px; margin-top: 10px; min-height: 1.4em; }
 #report-facts { max-height: 220px; overflow: auto; margin: 10px 0 0; padding: 10px; border: 1px solid var(--rule); font: 400 11.5px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; }
-.toast button { margin-left: 14px; text-decoration: underline; text-underline-offset: 3px; font-weight: 500; }
+/* A click meant for the drawing under it goes through. */
+.toast { pointer-events: none; }
+.toast button { pointer-events: auto; margin-left: 14px; text-decoration: underline; text-underline-offset: 3px; font-weight: 500; }
 .paper { display: none; }
 
 /* ---- Overlays ------------------------------------------------------------ */
@@ -432,6 +435,10 @@ dialog h2 { margin: 0; font-size: 18px; font-weight: 500; }
   .preview-note { display: none; }
   .cell { padding: 14px 16px; }
   .tabs, .tools { position: static; }
+  /* Room for Edit and Remove. The rest is on the form Edit opens. */
+  #items th:nth-child(n+4):nth-child(-n+7), #items td:nth-child(n+4):nth-child(-n+7) { display: none; }
+  #items .link { display: block; min-height: 40px; }
+  #items .link + .link { margin-left: 0; }
   .line.open { margin: 0 -16px; padding: 0 16px; }
   .tool-buttons .chip { min-height: 40px; }
   .toolbar { top: 8px; left: 8px; right: 8px; max-width: calc(100% - 16px); }
@@ -458,6 +465,8 @@ dialog h2 { margin: 0; font-size: 18px; font-weight: 500; }
   .app, .desk { display: block; height: auto; }
   .bar-tools, .layers, .zoom, .sheets, .intro, .actions, .drop, .toast, .preview-note, .tabs, .toolbar, .alpha, #scale-form, .mini, #tech .weight { display: none !important; }
   .bar { position: static; border-bottom: 1px solid var(--ink); padding: 0 0 8px; }
+  #sheet { object-fit: contain; }
+  .keep-warn { display: none !important; }
   .viewer { height: 105mm; background: none; border: 1px solid var(--rule); margin: 10px 0; }
   .block { border: 1px solid var(--ink); overflow: visible; }
   .cell { padding: 8px 14px; break-inside: avoid; }

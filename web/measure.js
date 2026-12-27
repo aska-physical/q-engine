@@ -19,7 +19,7 @@
   var editing = false;  // the scale form is open
   var SNAP = 7;      // how close, in screen pixels, counts as "on" a line end
   var snaps = true;  // corners jump to line ends
-  var touch = false; // the last pointer on the drawing was a finger
+  var touch = window.matchMedia('(pointer: coarse)').matches; // the last pointer on the drawing was a finger
   var INKS = ['#c2571f', '#7a3fb0', '#1d7a55', '#b0296b', '#8a6a00', '#0d6eb4'];
 
   function page() { return state.current; }
@@ -62,6 +62,7 @@
       return;
     }
     drop();
+    state.chose = true;   // the person is at work here, so no other sheet may take over
     tool = { kind: kind, pts: [], group: group || null, minus: !!minus, at: null, snap: null, page: page(), job: state.job };
     if (kind !== 'count' && kind !== 'scale' && kind !== 'check') hold();
     canvas.classList.add('tracing');
@@ -83,7 +84,7 @@
     if (!was || was.job !== state.job || was.pts.length < 2 || was.kind === 'scale' || was.kind === 'check') return;
     A.toast('Trace dropped.', 'Undo', function () {
       if (was.job !== state.job || !state.sheets[was.page]) return;
-      if (tool) { tool = null; }
+      if (tool) drop();   // what is being traced now can be had back in turn
       A.show(was.page);
       tool = was;
       tool.at = tool.snap = null;
@@ -179,11 +180,14 @@
     touch = e.pointerType === 'touch';
     var two = tool.kind === 'scale' || tool.kind === 'check';
     if (two && tool.pts.length >= 2) return true;
+    var p = land(at, e);
     if (tool.kind === 'area' && tool.pts.length > 2) {
-      var m = A.matrix(A.sheet()), first = A.toScreen(m, tool.pts[0][0], tool.pts[0][1]);
-      if (Math.hypot(first[0] - at[0], first[1] - at[1]) < 11) { finish(); return true; }
+      /* Closed by the first corner itself. The far corner of a narrow strip can
+       * be as near on screen, and leaving it out would halve the area. */
+      var m = A.matrix(A.sheet()), first = A.toScreen(m, tool.pts[0][0], tool.pts[0][1]), here = A.toScreen(m, p[0], p[1]);
+      if (Math.hypot(first[0] - here[0], first[1] - here[1]) < (tool.snap ? 2 : touch ? 8 : 5)) { finish(); return true; }
     }
-    add(land(at, e), at);
+    add(p, at);
     return true;
   };
   A.hooks.move = function (at, e) {
@@ -215,6 +219,13 @@
     e.preventDefault();
     if (!touch && tool.twice && (tool.kind === 'length' || tool.kind === 'area')) finish();
   });
+  /* The box asking for the length keeps the cursor through a second click or a
+   * drag to read the number again. The name box keeps it through a double click. */
+  var closed = 0;
+  canvas.addEventListener('pointerup', function () {
+    if (tool && !$('tool-form').hidden) setTimeout(function () { if (tool && !$('tool-form').hidden) $('tool-length').focus({ preventScroll: true }); }, 0);
+  });
+  canvas.addEventListener('mousedown', function (e) { if (Date.now() - closed < 450) e.preventDefault(); });
   $('viewer').addEventListener('keydown', function (e) { if (tool && e.key === 'Escape' && e.target !== canvas) { e.preventDefault(); cancel(); } });
   canvas.addEventListener('pointerleave', function () { if (tool) { tool.at = tool.snap = null; A.requestDraw(); } });
 
@@ -225,12 +236,14 @@
     var problem = T.measureShape(kind, shape, scaleOf(page())).problem;
     if (problem) { A.toast(problem); return; }
     if (!group) {
-      var n = sheet.groups.filter(function (g) { return g.kind === kind; }).length + 1;
-      group = { id: id(), name: { length: 'Length ', area: 'Area ', count: 'Count ' }[kind] + n, kind: kind, shapes: [] };
+      var n = sheet.groups.filter(function (g) { return g.kind === kind; }).length + 1, word = { length: 'Length ', area: 'Area ', count: 'Count ' }[kind];
+      while (sheet.groups.some(function (g) { return g.name === word + n; })) n++;
+      group = { id: id(), name: word + n, kind: kind, shapes: [] };
       sheet.groups.push(group);
     }
     group.shapes.push(shape);
     var called = more ? '' : group.id;
+    closed = Date.now();
     stop();
     fresh = called;
     A.changed();
@@ -265,8 +278,11 @@
       if (!setScale(sheet, fresher)) return;
       A.toast('Scale set. Now check it against a second dimension.');
     } else {
-      sheet.scale = T.checkScale(sheet.scale, a, b, length, metric);
+      var next = T.checkScale(sheet.scale, a, b, length, metric);
       stop();
+      /* Clicks that prove nothing either way leave an earlier check standing. */
+      if (next.check.error === null) { A.toast(next.check.label); return; }
+      sheet.scale = next;
       A.toast(sheet.scale.check.ok ? 'The two dimensions agree.' : 'The two dimensions do not agree. Look at the scale box.');
     }
     A.changed();
@@ -284,6 +300,7 @@
     if (moved.length && !window.confirm('This changes what you have already traced on this sheet:\n\n' + moved.slice(0, 8).join('\n') + (moved.length > 8 ? '\nand ' + (moved.length - 8) + ' more' : '') +
       '\n\nOK if the old scale was wrong.\nCancel if this scale is for another drawing on the same sheet. A sheet holds one scale, so type those amounts on the Quote tab.')) return false;
     sheet.scale = next;
+    state.chose = true;
     editing = false;
     return true;
   }
@@ -454,7 +471,7 @@
   var SIZES = { A0: [2384, 3370], A1: [1684, 2384], A2: [1191, 1684], A3: [842, 1191], A4: [595, 842] };
   function scaleTrouble(s) {
     if (!s.info) return '';
-    var words = (s.info.text || []).map(function (t) { return t.str; }).join(' '), at = /(?:@|\bat|\bon)\s*(A[0-4])\b/i.exec(words);
+    var words = (s.info.text || []).map(function (t) { return t.str; }).join(' '), at = /1\s*:\s*[\d,]+\s*(?:@|at\b|on\b|\()\s*\(?(A[0-4])\b(?![.-]?\d)/i.exec(words);   // 'see A4.1' is a sheet, not a paper size
     var box = s.info.box, w = Math.min(box[2] - box[0], box[3] - box[1]), h = Math.max(box[2] - box[0], box[3] - box[1]);
     if (at) {
       var name = at[1].toUpperCase(), want = SIZES[name];
@@ -514,7 +531,7 @@
     var list = $('groups'), sheet = doc.sheets[page()], focus = null;
     /* A sheet arriving in the background must not eat a name being typed. */
     var typing = !fresh && document.activeElement && document.activeElement.tagName === 'INPUT' && list.contains(document.activeElement) && document.activeElement.dataset.id;
-    var half = typing ? { id: typing, words: document.activeElement.value, at: document.activeElement.selectionStart } : null;
+    var half = typing ? { id: typing, words: document.activeElement.value, at: document.activeElement.selectionStart, to: document.activeElement.selectionEnd } : null;
     list.textContent = '';
     (sheet ? sheet.groups : []).forEach(function (g, i) {
       var li = el('li'), key = el('i', 'swatch'), name = el('input'), r = T.measure(g, scaleOf(page()));
@@ -565,7 +582,7 @@
       if (i.dataset.id !== half.id) return;
       if (i.value !== half.words) { i.value = half.words; i.dataset.half = '1'; }
       i.focus({ preventScroll: true });
-      i.setSelectionRange(half.at, half.at);
+      i.setSelectionRange(half.at, half.to);
     });
     if (focus) { focus.focus({ preventScroll: true }); focus.select(); focus.scrollIntoView({ block: 'nearest' }); }
   }
@@ -589,7 +606,7 @@
   Array.prototype.forEach.call(document.querySelectorAll('[data-tool]'), function (b) {
     b.addEventListener('click', function () { start(b.dataset.tool); render(); });
   });
-  $('scale-change').addEventListener('click', function () { editing = !editing; render(); });
+  $('scale-change').addEventListener('click', function () { editing = !editing; state.chose = true; render(); });
   $('scale-check').addEventListener('click', function () { start('check'); });
   $('scale-measure').addEventListener('click', function () { start('scale'); });
   $('scale-pick').addEventListener('change', function () { $('scale-other').hidden = this.value !== 'other'; if (this.value === 'other') $('scale-other').focus(); });

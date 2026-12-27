@@ -21,6 +21,7 @@
   var cardLost = false;   // nor the price list, which is a longer story
   var cleared = false;    // told to forget everything, so nothing is kept again until a drawing is opened
   var elsewhere = false;  // the same drawing is being worked on in another tab
+  var unkept = false;     // and so there is work here that exists nowhere else
   var stored = null;      // this drawing's saved work, as this tab last read or wrote it
   var cardFault = '';     // why the last price list was not loaded
 
@@ -40,6 +41,12 @@
   function sheetName(i, alone) { return state.pages > 1 ? A.sheetName(+i) : alone || 'the sheet'; }
   function low(words) { return words.charAt(0).toLowerCase() + words.slice(1); }
   function live(line) { return card && card.items[line.code]; }
+
+  var coverIn = {};       // the unit covered, by line, while its numbers are blank
+  /* Ties what one covers to the material it is for, if nothing has yet. */
+  function own(line) {
+    if (line.per && !line.per.item && live(line)) { line.per.item = line.code; line.per.sold = live(line).unit; }
+  }
 
   /* Deliveries whose names look the same are the same delivery. */
   var batchNames = {};
@@ -102,7 +109,7 @@
       var item = card && card.items[line.code], r;
       if (!line.code) r = { ok: false, field: 'code', problem: 'Choose a material.' };
       else if (!item) r = { ok: false, field: 'code', problem: line.code + ' is not on this price list.' };
-      else if (!line.source) r = { ok: false, field: 'source', problem: line.wanted ? 'Your recipe wants \u201c' + line.wanted + '\u201d, and there is not exactly one here. Choose what it goes with.' : 'Choose which measurement it goes with.' };
+      else if (!line.source) r = { ok: false, field: 'source', problem: line.wanted ? wants(line) : 'Choose which measurement it goes with.' };
       else r = T.resolve(line, sources, item);
       solved[line.id] = r;
       if (r.ok) lines.push({ code: line.code, qty: r.qty, unit: r.unit, batch: batchOf(line), refs: [n] });
@@ -131,6 +138,11 @@
     problems = todo;
   }
   var problems = [];
+  function wants(line) {
+    var it = 'Your recipe wants \u201c' + line.wanted + '\u201d';
+    if (!line.role) return it + '. That name does not say what it was, so choose what it goes with here.';
+    return it + (state.pages > 1 && line.page !== undefined ? ' from ' + low(sheetName(line.page)) : '') + ', and there is not exactly one there. Trace it with that name, or choose what it goes with.';
+  }
   /* Sheets whose automatic numbers are being used and nobody has looked at. */
   function unconfirmed() { return state.sample ? [] : used().filter(function (i) { return !A.wallsOf(i); }); }
   function used() {
@@ -174,7 +186,9 @@
           openLine = p.line;
           renderLines();
           var row = document.querySelector('[data-line="' + p.line + '"]');
-          if (row) row.scrollIntoView({ block: 'center' });
+          if (!row) return;
+          (row.querySelector('[aria-invalid="true"]') || row.querySelector('.line-head')).focus({ preventScroll: true });
+          row.scrollIntoView({ block: 'center' });
         });
         li.appendChild(b);
       } else li.textContent = p.words;
@@ -273,6 +287,7 @@
       /* What one covers was true of the old material. Remember which that was. */
       if (line.per && !line.per.item && live(line)) { line.per.item = line.code; line.per.sold = live(line).unit; }
       line.code = v;
+      own(line);
     }));
     field('Material', pick, true, 'code');
 
@@ -288,7 +303,7 @@
     from.appendChild(new Option('Type an amount\u2026', 'typed'));
     if (line.source && line.source !== 'typed' && !known) from.appendChild(new Option('A measurement that is gone', line.source));
     from.value = line.source;
-    from.addEventListener('change', change(function (v) { line.source = v; delete line.wanted; delete line.role; if (v === 'typed' && live(line)) line.typed.unit = live(line).unit; }));
+    from.addEventListener('change', change(function (v) { line.source = v; delete line.wanted; delete line.role; delete line.page; if (v === 'typed' && live(line)) line.typed.unit = live(line).unit; }));
     field('Goes with', from, true, 'source');
 
     if (line.source === 'typed') {
@@ -310,11 +325,12 @@
     field('Height or thickness', input(line.by[0] || '', '8\' or 4" or 100 mm', setBy(0)), false, 'by');
     if (line.by.length) field('Second one, if needed', input(line.by[1] || '', '', setBy(1)), false, 'by2');
 
-    var per = line.per || { count: '', amount: '', unit: 'sqft' };
+    var per = line.per || { count: '', amount: '', unit: coverIn[line.id] || 'sqft' };
     var setPer = function (k) {
       return function (v) {
         var now = line.per || per, next = { count: now.count, amount: now.amount, unit: now.unit }, of = live(line);
         next[k] = v.trim();
+        coverIn[line.id] = next.unit;   // picked first, or left while the numbers are retyped
         if (of) { next.item = of.code; next.sold = of.unit; }
         line.per = next.count || next.amount ? next : null;
       };
@@ -339,7 +355,12 @@
     }
     body.appendChild(use);
 
-    var b = input(line.batch, 'First delivery', function (v) { v = tidyName(v); line.batch = batchNames[v.toLowerCase()] || v; });
+    var b = input(line.batch, 'First delivery', function (v) {
+      v = tidyName(v);
+      /* Only its capitals changed: that is the delivery being renamed. */
+      if (v.toLowerCase() === tidyName(line.batch).toLowerCase()) doc.lines.forEach(function (l) { if (tidyName(l.batch).toLowerCase() === v.toLowerCase()) l.batch = v; });
+      else line.batch = batchNames[v.toLowerCase()] || v;
+    });
     b.setAttribute('list', 'batch-names');
     b.maxLength = 80;
     field('Delivery', b, false, 'batch');
@@ -457,6 +478,7 @@
   /* Any edit to the sample makes it the user's own list, and it stops being
    * called a sample only when real prices are loaded. */
   function edited(next) {
+    A.hush();   // an Undo still on offer would take this back as well
     card = next;
     if (home === 'sample') home = 'mine';
     keepCard();
@@ -472,6 +494,19 @@
       drop('qe-card');
       try { localStorage.setItem('qe-card', words); cardLost = false; } catch (again) { cardLost = true; }
     }
+    saved();
+  }
+  /* The prices as they are, on screen and on the device, to come back to. */
+  function cardNow() { return { card: card, home: home, kept: A.store('qe-card'), lost: cardLost }; }
+  function cardBack(was) {
+    card = was.card;
+    home = was.home;
+    cardLost = was.lost;
+    if (was.kept === null) drop('qe-card'); else keep('qe-card', was.kept);
+    $('item-form').hidden = true;
+    renderCard();
+    if ($('items-dialog').open) renderItems();
+    A.changed();
     saved();
   }
   function withCard(patch) {
@@ -511,7 +546,7 @@
   function loadCard(file) {
     if (file.size > 5e6) { A.toast('That file is too large to be a price list.'); return; }
     file.text().then(function (words) {
-      var got = P.parseCard(words, file.name, true), was = { card: card, home: home }, kept = got.filled ? carry(got.card) : [];
+      var got = P.parseCard(words, file.name, true), was = cardNow(), dropped = [], kept = got.filled ? carry(got.card, dropped) : [];
       $('item-form').hidden = true;
       cardFault = '';
       card = got.card;
@@ -523,15 +558,10 @@
       var said = Object.keys(card.items).length + ' prices loaded, in ' + card.currency + '.';
       if (got.filled && got.filled.length) said += ' There is no column for ' + got.filled.map(function (k) { return k.replace(/_dollars|_factor|_billable_qty/, '').replace('min', 'the least you can order'); }).join(', ') + ', so 0 was used.';
       if (kept.length) said += ' Kept from before: ' + kept.join(', ') + '. Check them.';
-      else if (got.filled) said += ' A spreadsheet does not say your currency, overhead, profit or fixed charge, so set those too.';
+      if (dropped.length) said += ' ' + dropped.join(' and ').replace(/^./, function (c) { return c.toUpperCase(); }) + (dropped.length > 1 ? ' were' : ' was') + ' the made-up amount' + (dropped.length > 1 ? 's' : '') + ' from the sample, so now 0. Set what you charge.';
+      else if (got.filled && !kept.length) said += ' A spreadsheet does not say your currency, overhead, profit or fixed charge, so set those too.';
       if (!card.tax_rate) { said += ' Now type your tax rate.'; $('card-tax').focus(); }
-      A.toast(said, 'Undo', function () {
-        card = was.card;
-        home = was.home;
-        if (home === 'mine') keepCard(); else drop('qe-card');
-        renderCard();
-        A.changed();
-      });
+      A.toast(said, 'Undo', function () { cardBack(was); });
     }).catch(function (err) {
       tab('quote');
       cardFault = 'That price list was not loaded. ' + String((err && err.message) || err);
@@ -542,19 +572,22 @@
   }
   /* A spreadsheet of prices says nothing about tax, markup or currency, so those
    * stay as they were typed. The made-up ones of the sample do not. */
-  function carry(next) {
+  function carry(next, dropped) {
     if (home !== 'mine' || !card) return [];
     var fake = P.isSample(card) ? sampleCard : null, kept = [];
     FIELDS.forEach(function (f) {
       var v = card[f[1]];
-      if (!v || fake && fake[f[1]] && !X.cmp(v, fake[f[1]])) return;
+      if (!v || fake && fake[f[1]] && !X.cmp(v, fake[f[1]])) {
+        if (v && f[1] !== 'tax_rate' && X.cmp(v, X.ZERO)) dropped.push(f[1].replace('_rate', ''));
+        return;
+      }
       next[f[1]] = v;
       if (f[1] === 'tax_rate' || X.cmp(v, X.ZERO)) kept.push(f[1].replace('_rate', '') + ' ' + X.tidy(X.mul(v, X.q(100)), 3) + '%');
     });
     if (card.mobilization_cents > 0n && !(fake && fake.mobilization_cents === card.mobilization_cents)) {
       next.mobilization_cents = card.mobilization_cents;
       kept.push('fixed charge ' + dollars(card.mobilization_cents));
-    }
+    } else if (card.mobilization_cents > 0n) dropped.push('the fixed charge');
     if (!(fake && fake.currency === card.currency)) { if (next.currency !== card.currency) kept.push(card.currency); next.currency = card.currency; }
     if (!fake) next.rounding = card.rounding;
     return kept;
@@ -566,12 +599,13 @@
   $('card-file').addEventListener('change', function () { if (this.files[0]) loadCard(this.files[0]); this.value = ''; });
   $('card-keep').addEventListener('click', function () {
     if (home === 'mine' && !window.confirm('Have you checked every price in the list? Quotes will no longer be marked as samples.')) return;
+    var was = cardNow();
     if (home === 'mine') card = withCard({ source: 'TYPED IN THE APP' });
     home = 'mine';
     keepCard();
     renderCard();
     A.changed();
-    A.toast('Kept as your prices on this device.');
+    A.toast(was.home === 'project' && was.kept ? 'Kept as your prices on this device, in place of the list you had.' : 'Kept as your prices on this device.', 'Undo', function () { cardBack(was); });
   });
 
   /* The price list, item by item. */
@@ -597,8 +631,11 @@
         var items = {};
         Object.keys(card.items).forEach(function (c) { if (c !== code) items[c] = card.items[c]; });
         if (!Object.keys(items).length) { A.toast('A price list needs at least one item.'); return; }
+        var was = cardNow();
+        if (editingItem === code) { editingItem = ''; $('item-form').hidden = true; }
         edited(withCard({ items: items }));
         renderItems();
+        A.toast(item.description + ' removed.', 'Undo', function () { cardBack(was); });
       });
       acts.appendChild(edit);
       acts.appendChild(gone);
@@ -628,6 +665,7 @@
   $('item-form').addEventListener('submit', function (e) {
     e.preventDefault();
     var f = this.elements;
+    if (editingItem && !card.items[editingItem]) editingItem = '';   // removed meanwhile, so it goes back in as new
     var money = function (v) { return v.trim() || '0'; };
     var code = f.code.value.trim().toUpperCase().replace(/\s+/g, '_');
     if (code !== editingItem && card.items[code]) { A.text('item-error', 'There is already an item with that code.'); f.code.focus(); return; }
@@ -656,6 +694,7 @@
   $('card-csv').addEventListener('click', function () { A.save('price-list.csv', P.cardToCsv(card), 'text/csv'); });
   $('card-json').addEventListener('click', function () { A.save('price-list.json', P.serializeCard(card), 'application/json'); });
   $('card-forget').addEventListener('click', function () {
+    var was = cardNow();
     drop('qe-card');
     card = sampleCard;
     home = 'sample';
@@ -665,7 +704,7 @@
     renderCard();
     renderItems();
     A.changed();
-    A.toast('Your prices are gone from this device. Sample prices are back.');
+    A.toast('Your prices are gone from this device. Sample prices are back.', 'Undo', function () { cardBack(was); });
   });
   Array.prototype.forEach.call(document.querySelectorAll('dialog'), function (d) {
     d.querySelector('[data-close]').addEventListener('click', function () { d.close(); });
@@ -683,32 +722,40 @@
     doc.lines.forEach(function (l) { here[same(l)] = true; });
     /* Only against what was here before: a recipe may well say a thing twice. */
     var lines = all.filter(function (l) { return !here[same(l)]; });
-    lines.forEach(function (l) { l.id = id(); });
+    lines.forEach(function (l) { l.id = id(); own(l); });
     doc.lines = doc.lines.concat(lines);
     A.changed();
     return { added: lines.map(function (l) { return l.id; }), here: all.length - lines.length };
   }
   /* Two lines that would order the same thing for the same reason. */
   function same(l) {
-    return JSON.stringify([l.code, tidyName(l.batch).toLowerCase(), l.source || 'wants ' + (l.wanted || ''), l.times, l.by, l.per && [l.per.count, l.per.amount, l.per.unit], l.note || '']);
+    return JSON.stringify([l.code, tidyName(l.batch).toLowerCase(), l.source || 'wants ' + (l.wanted || '') + ' on ' + l.page, l.times, l.by, l.per && [l.per.count, l.per.amount, l.per.unit], l.note || '']);
   }
   /* Recipe lines still waiting for a measurement take it once it is there. */
   function bind(tracedOnly) {
     var n = 0;
     doc.lines.forEach(function (l) {
       if (l.source || !l.role) return;
-      var key = T.find(l.role, l.wanted, sources, state.current);
+      /* On the sheet it was meant for, not whichever happens to be showing. */
+      if (l.page === undefined && state.pages > 1) return;
+      var key = T.find(l.role, l.wanted, sources, l.page === undefined ? 0 : l.page);
       if (!key || tracedOnly && key.indexOf('hand:') !== 0) return;
       l.source = key;
       delete l.wanted;
       delete l.role;
+      delete l.page;
       n++;
     });
     return n;
   }
   $('recipe-save').addEventListener('click', function () {
     if (!doc.lines.length) { A.toast('Add some materials first.'); return; }
-    if (keep('qe-recipe', JSON.stringify(T.toTemplate(doc.lines, sources)))) A.toast('Saved. Use my recipe will fill in the next drawing.');
+    if (keep('qe-recipe', JSON.stringify(T.toTemplate(doc.lines, sources)))) {
+      var vague = doc.lines.filter(function (l) { return /^hand:/.test(l.source) && sources.some(function (s) { return s.key === l.source && !s.role; }); }).map(function (l) { return sources.filter(function (s) { return s.key === l.source; })[0].label; });
+      vague = vague.filter(function (w, i) { return vague.indexOf(w) === i; });
+      A.toast(vague.length ? 'Saved. ' + vague.slice(0, 3).join(', ') + (vague.length > 3 ? ' and ' + (vague.length - 3) + ' more' : '') + ' cannot be matched on the next drawing: give each a name that says what it is, then save again.'
+        : 'Saved. On the next drawing, trace the same things with the same names and use it there.');
+    }
   });
   $('recipe-apply').addEventListener('click', function () {
     var saved = A.store('qe-recipe'), t = null;
@@ -745,6 +792,8 @@
     i.addEventListener('input', function () {
       if (i.dataset.detail === 'validDays') return;
       doc.details[i.dataset.detail] = i.value.trim();
+      if (!cleared && i.dataset.detail === 'company') keep('qe-company', i.value.trim());
+      if (!cleared && i.dataset.detail === 'contact') keep('qe-company-contact', i.value.trim());
       saveSoon();
     });
   });
@@ -871,9 +920,19 @@
   }
   function drop(key) { try { localStorage.removeItem(key); } catch (err) { /* nothing was kept */ } }
 
-  function project(withPrices) {
+  function project(withPrices, slim) {
+    var prices = withPrices && card ? P.serializeCard(card) : '';
+    /* A supplier's whole catalogue would not open again, so a long list goes
+     * into the file as the items this quote uses. */
+    if (slim && prices.length > 1e6) {
+      var items = {}, all = Object.keys(card.items);
+      doc.lines.forEach(function (l) { [l.code, l.per && l.per.item].forEach(function (c) { if (c && card.items[c]) items[c] = card.items[c]; }); });
+      if (!Object.keys(items).length) items[all[0]] = card.items[all[0]];
+      slim.used = Object.keys(items).length;
+      prices = P.serializeCard(withCard({ items: items, order: all.filter(function (c) { return items[c]; }) }));
+    }
     return T.serializeProject({ file: { name: doc.file.name, hash: doc.file.hash, pages: state.pages }, sheets: doc.sheets, lines: doc.lines, details: doc.details,
-      basis: doc.basis, card: withPrices && card ? JSON.parse(P.serializeCard(card)) : null, savedAt: new Date().toISOString() });
+      basis: doc.basis, card: prices ? JSON.parse(prices) : null, savedAt: new Date().toISOString() });
   }
   function touched() {
     var d = doc.details;
@@ -885,19 +944,28 @@
   function saveNow() {
     clearTimeout(timer);
     timer = 0;
-    if (state.sample || !doc.file.hash || cleared || elsewhere) { saved(); return; }
+    if (state.sample || !doc.file.hash) { saved(); return; }
+    if (cleared || elsewhere) { unkept = true; saved(); return; }
     var key = 'qe-work-' + doc.file.hash, there = A.store(key);
     /* Someone else, most likely another tab, has written here since. */
-    if (there !== null && there !== stored) { elsewhere = true; saved(); return; }
-    broken = false;
+    if (there !== null && there !== stored) { elsewhere = unkept = true; saved(); return; }
+    broken = unkept = false;
     if (!touched()) { drop(key); stored = null; saved(); return; }
     var body = '';
     try { body = project(home === 'project'); } catch (err) { broken = true; saved(); trouble('Your work could not be kept.', err); return; }
-    if (keep(key, body)) stored = body;
+    if (keep(key, body)) stored = body; else unkept = true;
     saved();
   }
+  var warned = false;
   function saved() {
     var bad = (broken || elsewhere) && !state.sample;
+    /* At the top, where it is seen. The line at the bottom is not. */
+    var loud = !bad ? '' : elsewhere ? 'Not being saved: this drawing was changed in another tab. Reload to get that version, or press Save project to keep this one.'
+      : 'Not being saved: this browser will not keep your work. Press Save project before you close the page.';
+    if ($('keep-warn').textContent !== loud) A.text('keep-warn', loud);
+    $('keep-warn').hidden = !loud;
+    if (loud && !warned) A.toast(loud);
+    warned = !!loud;
     $('saved').classList.toggle('bad', bad || cardLost);
     A.text('saved', state.sample ? 'This is the sample. Changes to it are not kept.' + (cardLost ? ' Your price list is too large to keep here.' : '')
       : cleared ? 'Not being kept, since you cleared this device. Use Save project to keep it.'
@@ -914,9 +982,25 @@
     saveSoon();
     if (filled) A.toast(filled === 1 ? 'A recipe line was waiting for this. It is filled in.' : filled + ' recipe lines were waiting for this. They are filled in.');
   };
-  A.hooks.leaving = function () { if (timer) saveNow(); };
-  window.addEventListener('pagehide', function () { if (timer) saveNow(); });
-  document.addEventListener('visibilitychange', function () { if (document.hidden && timer) saveNow(); });
+  /* A box counts once it is left. Closing the page is leaving it. */
+  var typing = { el: null, was: '' };
+  document.addEventListener('focusin', function (e) { typing = { el: e.target, was: e.target.value }; });
+  function commit() {
+    var at = document.activeElement;
+    if (!at || at !== typing.el || !/^(INPUT|TEXTAREA)$/.test(at.tagName) || !at.closest('#lines, #groups, #card-fields, #details-fields')) return;
+    if (at.value === typing.was && !at.dataset.half) return;
+    typing.was = at.value;
+    delete at.dataset.half;
+    at.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  A.hooks.leaving = function () { commit(); if (timer) saveNow(); };
+  window.addEventListener('pagehide', A.hooks.leaving);
+  document.addEventListener('visibilitychange', function () { if (document.hidden) A.hooks.leaving(); });
+  A.hooks.stay = function () {
+    A.hooks.leaving();
+    return unkept && touched() && !window.confirm('This browser is not keeping your work on the drawing that is open. Open another one and lose it?\n\nTo keep it, press Cancel, then Save project.');
+  };
+  window.addEventListener('beforeunload', function (e) { if (unkept && !cleared && touched()) { e.preventDefault(); e.returnValue = ''; } });
   /* Another tab has saved something. Prices are saved with every edit, so theirs
    * are simply newer. Work on a drawing may differ here, so that is said. */
   window.addEventListener('storage', function (e) {
@@ -926,7 +1010,11 @@
       if ($('items-dialog').open) renderItems();
       refresh();
     } else if (e.key === 'qe-work-' + doc.file.hash && !state.sample) {
-      if (e.newValue === null) cleared = true; else if (e.newValue !== stored) elsewhere = true;
+      elsewhere = e.newValue !== stored;   // an Undo there can put back what this tab knows
+      if (!elsewhere && unkept) saveSoon();
+      saved();
+    } else if (e.key === 'qe-cleared' && e.newValue !== null) {
+      cleared = true;
       saved();
     }
   });
@@ -941,21 +1029,21 @@
     doc.details = p.details;
     doc.basis = p.basis;
     if (p.card) { card = P.parseCard(JSON.stringify(p.card), 'project.json').card; home = 'project'; }
+    doc.lines.forEach(own);   // saved before this was kept with the line
     A.reread();
   }
   function core(p) { return JSON.stringify([p.sheets, p.lines, p.details, p.basis]); }
   /* Opening a project over work on the same drawing: the work steps aside. */
   function instead(p, before) {
-    var was = null, prices = { card: card, home: home };
+    var was = null, prices = { card: card, home: home }, cost = function () { return card ? P.serializeCard(card) : ''; }, old = cost();
     try { was = before && T.parseProject(before); } catch (err) { was = null; }
     var differs = was && core(was) !== core(p);
     put(p);
-    if (!differs) { A.toast('Project opened.'); return; }
+    if (!was || !differs && cost() === old) { A.toast('Project opened.'); return; }
     keep('qe-work-before', before);
-    A.toast('Project opened. It replaced the work you had on this drawing.', 'Undo', function () {
+    A.toast(differs ? 'Project opened. It replaced the work you had on this drawing.' : 'Project opened. Its prices replaced the ones in use.', 'Undo', function () {
       put(was);
-      card = prices.card;
-      home = prices.home;
+      if (!was.card) { card = prices.card; home = prices.home; }   // else its own prices came back with it
       renderCard();
       renderDetails();
       A.changed();
@@ -975,7 +1063,8 @@
   A.hooks.opened = function (file) {
     if (home === 'project') myCard();
     A.hush();
-    cleared = elsewhere = broken = false;
+    cleared = elsewhere = broken = unkept = warned = false;
+    coverIn = {};
     stored = null;
     doc.file = { name: file.name, hash: file.hash, pages: 0 };
     doc.sheets = {};
@@ -1008,7 +1097,10 @@
     A.text('waiting-what', 'Now open the drawing: ' + waiting.file.name);
     A.text('waiting-why', other ? 'The drawing you opened is not the one this project was made from, so its traces would not line up. If the drawing was revised, trace it again and use your recipe.'
       : 'A project file holds your traces, materials and prices. It does not hold the drawing itself.');
+    $('waiting-sample').hidden = !sampleButton();
   }
+  function sampleButton() { return Array.prototype.filter.call(document.querySelectorAll('[data-sample]'), function (b) { return b.dataset.name === waiting.file.name; })[0]; }
+  $('waiting-sample').addEventListener('click', function () { if (waiting && sampleButton()) sampleButton().click(); });
   $('waiting-drop').addEventListener('click', function () { waiting = null; renderWaiting(); });
 
   A.hooks.sheet = function (page) {
@@ -1028,10 +1120,12 @@
   A.hooks.done = refresh;
 
   $('project-save').addEventListener('click', function () {
-    var body = '';
-    try { body = project(true); } catch (err) { trouble('The project was not saved.', err); return; }
+    A.hooks.leaving();
+    var body = '', slim = { used: 0 };
+    try { body = project(true, slim); T.parseProject(body); } catch (err) { trouble('The project was not saved.', err); return; }
     A.save(A.stem().replace(/-sheet-\d+$/, '') + '.qproject.json', body, 'application/json');
-    A.toast('Saved. It holds your prices, markup, customer details and traces, so send it only to people who may see them.');
+    unkept = false;
+    A.toast('Saved. It holds your prices, markup, customer details and traces, so send it only to people who may see them.' + (slim.used ? ' Your price list is long, so only the items this quote uses are in it.' : ''));
   });
   function openProject(file) {
     if (file.size > 2e7) { A.toast('That file is too large to be a project.'); return; }
@@ -1039,6 +1133,7 @@
       var p = T.parseProject(words);
       if (p.card) P.parseCard(JSON.stringify(p.card), 'project.json');
       if (p.file.hash === doc.file.hash) {
+        A.hooks.leaving();
         cleared = false;
         instead(p, touched() ? project(home === 'project') : '');
         renderCard();
@@ -1067,18 +1162,20 @@
   };
   $('clear-all').addEventListener('click', function () {
     if (!window.confirm('Remove your prices, recipe and all saved work from this device? Files you downloaded stay.')) return;
+    try { localStorage.setItem('qe-cleared', String(Date.now())); localStorage.removeItem('qe-cleared'); } catch (err) { /* no other tab to tell */ }
     try { Object.keys(localStorage).forEach(function (k) { if (/^qe-(card|recipe|company|work)/.test(k)) localStorage.removeItem(k); }); } catch (err) { /* nothing kept */ }
     clearTimeout(timer);
     timer = 0;
     card = sampleCard;
     home = 'sample';
     cleared = true;
+    unkept = false;
     cardLost = false;
     cardFault = '';
     renderCard();
     refresh();
     saved();
-    A.toast('Everything kept here is gone. What is on screen stays until you close the page.');
+    A.toast('Everything kept here is gone. What is on screen stays until you close the page or open another drawing. Save project keeps it.');
   });
 
   /* ---- Tabs ---------------------------------------------------------------------------------- */

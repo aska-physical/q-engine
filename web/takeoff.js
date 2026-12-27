@@ -966,7 +966,8 @@ var QTakeoff = (function () {
       ['code', 'batch', 'times', 'by', 'per', 'note'].forEach(function (k) { line[k] = u[k]; });
       if (r && r.how === 'typed') { line.source = 'typed'; line.typed.unit = r.unit; return line; }
       line.source = find(r, u.wanted, all, page);
-      if (!line.source) { line.wanted = u.wanted; line.role = r; }
+      /* It waits for this sheet. Another floor's slab is not the one it wants. */
+      if (!line.source) { line.wanted = u.wanted; line.role = r; if (Number.isInteger(page)) line.page = page; }
       return line;
     });
   }
@@ -1051,13 +1052,14 @@ var QTakeoff = (function () {
     });
     out.lines = array(raw.lines, 'the list of materials', 5000).map(function (line, i) {
       var what = 'line ' + (i + 1);
-      object(line, what, ['id', 'code', 'batch', 'source', 'typed', 'times', 'by', 'per', 'note', 'wanted', 'role']);
+      object(line, what, ['id', 'code', 'batch', 'source', 'typed', 'times', 'by', 'per', 'note', 'wanted', 'role', 'page']);
       match(line.id, ID, what);
       if (has(ids, line.id)) bad('two lines have the same name tag');
       ids[line.id] = true;
       var u = usage(line, what);
       var made = { id: line.id, code: u.code, batch: u.batch, source: match(line.source, KEY, what + ', measurement'), typed: typedOf(line.typed, what), times: u.times, by: u.by, per: u.per, note: u.note };
       if (line.wanted !== undefined) made.wanted = string(line.wanted, what + ', measurement', 200);
+      if (line.page !== undefined) { if (!Number.isInteger(line.page) || line.page < 0 || line.page > 9999) bad(what + ' is damaged'); made.page = line.page; }
       if (line.role) made.role = checkRole(line.role, what + ', measurement');
       return made;
     });
@@ -1091,7 +1093,7 @@ var QTakeoff = (function () {
     });
     return JSON.stringify(checkProject({
       format: FORMAT, version: 1, file: { name: file.name || '', hash: file.hash || '', pages: file.pages || 0 }, sheets: sheets,
-      lines: (p.lines || []).map(function (l) { return pick(l, ['id', 'code', 'batch', 'source', 'typed', 'times', 'by', 'per', 'note', 'wanted', 'role']); }),
+      lines: (p.lines || []).map(function (l) { return pick(l, ['id', 'code', 'batch', 'source', 'typed', 'times', 'by', 'per', 'note', 'wanted', 'role', 'page']); }),
       details: pick(p.details || {}, DETAILS), basis: p.basis,
       card: typeof p.card === 'string' ? JSON.parse(p.card) : p.card || null, savedAt: p.savedAt || ''
     }));

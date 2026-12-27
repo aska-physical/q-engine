@@ -77,6 +77,8 @@
         <button type="button" role="tab" id="tab-quote" aria-selected="false" aria-controls="pane-quote"><i>2</i> Quote <span id="tab-total"></span></button>
       </div>
 
+      <p class="keep-warn" id="keep-warn" role="alert" hidden></p>
+
       <div id="pane-measure" role="tabpanel" aria-labelledby="tab-measure">
 
       <section class="cell intro" id="intro">
@@ -93,7 +95,7 @@
         <p class="label">Project waiting</p>
         <p class="lead" id="waiting-what"></p>
         <p class="quiet" id="waiting-why"></p>
-        <p class="actions"><button type="button" class="ghost" id="waiting-drop">Forget it</button></p>
+        <p class="actions"><button type="button" class="primary" id="waiting-sample" hidden>Open the sample</button><button type="button" class="ghost" id="waiting-drop">Forget it</button></p>
       </section>
 
       <section class="cell status" id="status" aria-live="polite">

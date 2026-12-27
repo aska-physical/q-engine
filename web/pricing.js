@@ -87,7 +87,7 @@ var QPricing = (function () {
   }
   /* '12.50', '$1,200.50'. Commas count only as proper thousands separators. */
   function readDollars(v, where) {
-    var s = strip(v, where), m = /^\$? ?((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?)$/.exec(s);
+    var s = strip(v, where), m = /^\$? ?((?:[1-9][0-9]{0,2}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?)$/.exec(s);
     var f = m && X.parse(m[1].replace(/,/g, ''), 2);
     if (!f) {
       fail(where + (s ? ' is ' + show(v) + '. Write dollars and cents, such as 12.50.' : ' is blank. Type 0 if there is none.'));
@@ -268,12 +268,19 @@ var QPricing = (function () {
    * strict: Each for ea, 5% for 0.05, a blank labour price for none. A blank
    * material price stays a fault: a missing price must not become free. */
   function loosen(rows) {
-    var head = rows[0].cells.map(function (h) {
+    var own = rows[0].cells.slice(), head = own.map(function (h) {
       var k = h.toLowerCase().replace(/\u00b2/g, '2').replace(/[^a-z0-9]+/g, '');
       return CSV_KEYS.filter(function (c) { return c.replace(/_/g, '') === k; })[0] || (has(HEADS, k) ? HEADS[k] : h);
     });
+    /* 'Material' heads the price in some lists and the name of the thing in others. */
+    if (head.indexOf('description') < 0) own.forEach(function (h, i) { if (/^\s*materials?\s*$/i.test(h) && head.filter(function (k) { return k === 'material_dollars'; }).length > 1) head[i] = 'description'; });
     rows[0].cells = head;
+    rows[0].own = own;
     rows.slice(1).forEach(function (r) {
+      var full = r.cells.filter(function (v) { return v.trim(); }).length;
+      r.blank = !full;                                             // a gap between groups of items
+      r.note = full === 1 && r.cells.some(function (v) { return v.trim()[0] === '#'; });
+      if (r.blank || r.note) return;
       head.forEach(function (k, i) {
         var v = r.cells[i], s = v === undefined ? '' : v.trim(), m;
         if (v === undefined) return;
@@ -283,7 +290,7 @@ var QPricing = (function () {
           r.cells[i] = Object.keys(ALSO).filter(function (o) { return o === u || ALSO[o].split(' ').indexOf(u) >= 0; })[0] || v;
         } else if (/^(labour|equipment)_dollars$/.test(k)) { if (/^(\$ ?)?-?$/.test(s)) r.cells[i] = '0'; }
         else if (k === 'waste_factor' && (m = /^(\d{1,3}(?:\.\d{1,4})?) ?%$/.exec(s))) r.cells[i] = X.str(X.div(X.parse(m[1]), X.q(100)));
-        else if (/^(min_billable_qty|order_multiple)$/.test(k) && /^\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) r.cells[i] = s.replace(/,/g, '');
+        else if (/^(min_billable_qty|order_multiple)$/.test(k) && /^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/.test(s)) r.cells[i] = s.replace(/,/g, '');
       });
     });
     return ['labour_dollars', 'equipment_dollars', 'waste_factor', 'min_billable_qty'].filter(function (k) { return head.indexOf(k) < 0; });
@@ -293,9 +300,10 @@ var QPricing = (function () {
     if (/^"?sep=/i.test(text)) fail('Delete the first line (sep=...), so the file starts with the column names.');
     var first = text.split(/\r\n|\r|\n/, 1)[0];
     [[';', 'semicolons'], ['\t', 'tabs']].forEach(function (s) {
-      if (first.split(s[0]).map(function (h) { return h.replace(/["\s]/g, '').toLowerCase(); }).indexOf('code') >= 0 && first.indexOf(s[0]) >= 0) {
+      var parts = first.split(s[0]);
+      if (parts.length > 1 && parts.map(function (h) { return h.replace(/["\s]/g, '').toLowerCase(); }).indexOf('code') >= 0 || parts.length > 2 && first.indexOf(',') < 0) {
         fail('This file is separated by ' + s[1] + ', not commas. In your spreadsheet choose Save As, then "CSV UTF-8 (Comma delimited)". ' +
-          'If it still uses ' + s[1] + ', replace them with commas in a text editor.');
+          'If it still uses ' + s[1] + ', your computer writes 12,50 where this app needs 12.50. Set the spreadsheet to English (Canada or United States) and save it again. Do not swap the ' + s[1] + ' for commas by hand: the prices would split in two.');
       }
     });
     var rows = readCsv(text), filled = loose && rows.length ? loosen(rows) : [], head = rows.length ? rows[0].cells : [], at = {}, faults = [];
@@ -305,7 +313,11 @@ var QPricing = (function () {
         CSV_KEYS.forEach(function (k) { if (k.replace(/_/g, '') === letters) fail('Rename the column "' + h + '" to ' + k + ', exactly like that.'); });
         return;
       }
-      if (has(at, h)) fail('The column ' + h + ' is there twice. Delete one of them.');
+      if (has(at, h)) {
+        var named = rows[0].own ? [rows[0].own[at[h]], rows[0].own[n]] : [h, h];
+        fail(named[0] === named[1] ? 'The column ' + h + ' is there twice. Delete one of them.'
+          : 'The columns "' + named[0] + '" and "' + named[1] + '" both read as ' + h + '. Rename or delete one of them.');
+      }
       at[h] = n;
     });
     var missing = CSV_KEYS.filter(function (k) { return k !== 'order_multiple' && !has(at, k) && filled.indexOf(k) < 0; });
@@ -328,7 +340,9 @@ var QPricing = (function () {
     function read(row, n) {
       var where = 'Row ' + row.line, cells = row.cells;
       function get(key) { var v = has(at, key) ? cells[at[key]] : filled.indexOf(key) >= 0 ? '0' : ''; return v === undefined ? '' : v; }
+      if (row.blank) return;
       var code = strip(get('code'), where);
+      if (code[0] === '#' && loose && !row.note) fail(where + ' has the code ' + show(code) + '. A row that starts with # is read as a note, not an item. Write the code another way, like ' + show(code.replace(/^#\s*/, 'NO_')) + '.');
       if (code[0] === '#') {
         /* cardToCsv notes where the prices came from, so a sample stays marked. */
         var from = /^#\s*source:\s*(\S.*)$/.exec(code);
@@ -336,12 +350,12 @@ var QPricing = (function () {
         return;
       }
       if (!code) {
-        MONEY.forEach(function (k) { if (get(k + '_dollars').trim()) fail(where + ' has a price but no code. Give it a code, or clear the row.'); });
+        MONEY.forEach(function (k) { if (has(at, k + '_dollars') && get(k + '_dollars').trim()) fail(where + ' has a price but no code. Give it a code, or clear the row.'); });
         return;
       }
       readCode(code, where);
       where += ' (' + code + ')';
-      if (cells.slice(head.length).some(function (v) { return v.trim(); })) {
+      if (loose ? cells.length > head.length : cells.slice(head.length).some(function (v) { return v.trim(); })) {
         fail(where + ' has more cells than there are columns. An amount with a comma needs quote marks around it: "1,200.50".');
       }
       if (cells.length < head.length && !shortBlock(rows, n)) {

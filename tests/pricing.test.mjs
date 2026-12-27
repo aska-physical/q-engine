@@ -193,6 +193,24 @@ test('the app reads what a person plainly meant', () => {
   says('code,description,unit\nAB,Tape,ea\n', /missing the column material_dollars/);
 });
 
+test('lists as other people lay them out', () => {
+  const loose = (text) => P.parseCard(text, 'yard.csv', true).card, codes = (c) => Object.keys(c.items).join();
+  assert.equal(codes(loose(HEAD + 'AB,Tape,ea,1,,,,,\r\n,,,,,,,,\r\nCD,Glue,ea,1,0,0,0,0,0\r\n,,,,,,,,\r\n')), 'AB,CD', 'a gap between groups');
+  assert.equal(codes(loose('code,description,unit,price\nAB,Tape,ea,4\n,,,\nCD,Glue,ea,5\n')), 'AB,CD');
+  assert.throws(() => loose('code,description,unit,price\nAB,Tape,ea,4\n,,,5\n'), /has a price but no code/);
+  const named = loose('Code,Material,Unit,Price\nTILE,Tile,ea,12.50\n').items.TILE;
+  assert.deepEqual([named.description, String(named.material_cents)], ['Tile', '1250']);
+  assert.equal(String(loose('Code,Description,Unit,Material\nTILE,Tile,ea,12.50\n').items.TILE.material_cents), '1250');
+  assert.throws(() => loose('Code,Description,Unit,Price,Material\nTILE,Tile,ea,12.50,1\n'), /"Price" and "Material" both read as/);
+  // Nothing goes missing without a word, and no comma is taken for another.
+  assert.throws(() => loose(HEAD + '#4 REBAR,No 4 bar,ea,9,0,0,0,0,0\nTIE,Tie wire,ea,3,0,0,0,0,0'), /Row 2 has the code "#4 REBAR".*read as a note.*NO_4 REBAR/);
+  assert.equal(codes(loose(HEAD + '# my yard,,,,,,,,\nTIE,Tie wire,ea,3,0,0,0,0,0')), 'TIE');
+  assert.throws(() => loose('Code,Description,Unit,Price,Order multiple\nREBAR,Rebar,kg,"0,950",1\n'), /0,950/);
+  assert.throws(() => loose('Code,Description,Unit,Price,Order multiple\nREBAR,Rebar,kg,9.50,"0,250"\n'), /0,250/);
+  assert.throws(() => loose('Code,Description,Unit,Price,Labour\nTILE,Tile,ea,12,50,\n'), /more cells/);
+  for (const [head, row] of [['Code;Description;Unit;Price', 'A;B;ea;12,50'], ['SKU;Name;Unit;Price', 'A;B;ea;12,50']]) assert.throws(() => loose(head + '\n' + row), /separated by semicolons.*Do not swap/);
+});
+
 test('every bad row is named at once', () => {
   assert.throws(() => P.parseCard(HEAD + 'AB,Tape,ea,,0,0,0,0,0\nCD,Glue,ea,1,0,0,0,0,0\nEF,,ea,1,0,0,0,0,0\n', 'a.csv'), (e) => /Row 2 \(AB\)/.test(e.message) && /Row 4 \(EF\)/.test(e.message));
   assert.throws(() => P.parseCard(HEAD + Array.from({ length: 30 }, (_, i) => `AB${i},Tape,ea,,0,0,0,0,0`).join('\n'), 'a.csv'), /and 22 more rows/);

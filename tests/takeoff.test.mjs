@@ -643,3 +643,12 @@ test('the reading a person looked at is kept with the answer', () => {
   assert.throws(() => T.parseProject(text.replace('"weight":0.3', '"weight":99')), /thickness/);
   assert.throws(() => T.parseProject(text.replace(proof, 'zz')), /damaged/);
 });
+
+test('a waiting recipe line remembers which sheet it waits for', () => {
+  const recipe = T.toTemplate([{ ...T.newLine(), code: 'TILE', source: 'hand:0:g' }], T.sources([{ page: 0, name: 'Sheet 1', report: null, scale: quarter, groups: [{ id: 'g', name: 'Slab', kind: 'area', shapes: [box(0, 0, 90, 90)] }] }]));
+  const line = T.fromTemplate(recipe, [], 3)[0];
+  assert.equal(line.page, 3);
+  const file = T.serializeProject({ file: {}, sheets: {}, lines: [line], details: {}, basis: 'material' });
+  assert.equal(T.parseProject(file).lines[0].page, 3);
+  assert.throws(() => T.parseProject(file.replace('"page":3', '"page":-1')), /damaged/);
+});

@@ -50,6 +50,7 @@ var QApp = (function () {
     opened: null,      // (file {name, hash, sample}, bytes) a new drawing replaces the old
     busy: null,        // () -> true while a tool is in use
     left: null,        // (gone) the desk has moved to another sheet, or, if gone, another drawing
+    stay: null,        // () -> true to keep the drawing that is open, whose work would be lost
     leaving: null,     // () the drawing is about to be replaced: last chance to save it
     chose: null,       // (page, weight) someone set the wall line thickness
     weight: null,      // (page) -> the wall line thickness a person chose for it, or null
@@ -944,7 +945,7 @@ var QApp = (function () {
     var box = info.box, m = ROT[info.rotate] || ROT[0], best = '', far = 0;
     (info.text || []).forEach(function (t) {
       var words = t.str.trim();
-      if (!/^[A-Z]{1,3}[ .-]?\d{1,3}(?:[.-]\d{1,3})?[A-Z]?$/.test(words)) return;
+      if (!/^[A-Z]{1,3}[.-]?\d{1,3}(?:[.-]\d{1,3})?[A-Z]?$/.test(words)) return;
       var u = (t.x - box[0]) / (box[2] - box[0]), v = (t.y - box[1]) / (box[3] - box[1]);
       var x = m[0] * u + m[2] * v + m[4], y = m[1] * u + m[3] * v + m[5];   // across and down, 0 to 1
       if (x > 0.75 && y > 0.75 && x + y > far) { far = x + y; best = words; }
@@ -1028,7 +1029,9 @@ var QApp = (function () {
       renderReview(s);
     }
     /* Before the reasons when there is nothing to fix, after them otherwise. */
-    $('review').parentNode.insertBefore($('hand'), status.dataset.state === 'hand' ? $('review') : $('review').nextSibling);
+    /* Moved only when it has to be: moving it takes the cursor out of it. */
+    var next = status.dataset.state === 'hand' ? $('review') : $('review').nextElementSibling;
+    if (next !== $('hand') && next !== $('hand').nextElementSibling) $('review').parentNode.insertBefore($('hand'), next);
     $('units-imperial').setAttribute('aria-pressed', String(units() === 'imperial'));
     $('units-metric').setAttribute('aria-pressed', String(units() === 'metric'));
     markRows();
@@ -1120,7 +1123,11 @@ var QApp = (function () {
   function hush() { clearTimeout(toastTimer); $('toast').hidden = true; }
   /* A passing note, with one thing to press if it can be taken back. */
   function toast(message, action, fn) {
-    var el = $('toast');
+    var el = $('toast'), top = document.querySelector('dialog[open]'), wide = window.innerWidth > 860 && !top, v = $('viewer').getBoundingClientRect();
+    /* On top of an open dialog, or over the drawing and clear of the buttons. */
+    if (el.parentNode !== (top || document.body)) (top || document.body).appendChild(el);
+    el.style.left = wide ? v.left + v.width / 2 + 'px' : '';
+    el.style.maxWidth = wide ? Math.min(620, v.width - 32) + 'px' : '';
     el.textContent = message;
     el.hidden = false;
     clearTimeout(toastTimer);
@@ -1314,6 +1321,7 @@ var QApp = (function () {
     if (turn !== asked) return Promise.resolve();
     return fingerprint(bytes).then(function (hash) {
       if (turn !== asked) return;
+      if (hooks.stay && hooks.stay()) return;
       if (hooks.left) hooks.left(true);
       if (hooks.leaving) hooks.leaving();
       hush();
