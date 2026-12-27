@@ -20,7 +20,7 @@ jobs:
           sudo apt-get install -y -q clang lld
       - name: Build the native engine and the WebAssembly module
         run: make -B
-      - name: Engine, checker, decompressor and WebAssembly tests
+      - name: Engine, checker, decompressor, WebAssembly, pricing and takeoff tests
         run: make test
       - name: The committed web/qe.wasm answers exactly like a fresh build
         run: |
@@ -28,3 +28,13 @@ jobs:
           git checkout --quiet -- web/qe.wasm
           node tests/wasm_takeoff.mjs web/qe.wasm web/samples/*.pdf > "$RUNNER_TEMP/committed.jsonl"
           cmp "$RUNNER_TEMP/built.jsonl" "$RUNNER_TEMP/committed.jsonl"
+      - name: The app in a browser, served and as one file
+        run: |
+          npm install --no-save --no-package-lock --no-audit --no-fund playwright
+          npx playwright install --with-deps chromium
+          make test-ui
+      - name: Keep the one-file app
+        uses: actions/upload-artifact@v4
+        with:
+          name: q-engine-alpha
+          path: dist/q-engine-alpha.html

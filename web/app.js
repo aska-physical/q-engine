@@ -4,11 +4,17 @@
  * report per sheet plus the sheet's line work. This file draws the sheet,
  * letters the results into the title block and explains refusals in plain
  * words. Model quantities arrive as exact fractions of an inch and stay
- * exact (BigInt) until the moment they are rounded for display. */
-(function () {
+ * exact (BigInt) until the moment they are rounded for display.
+ *
+ * Measuring by hand lives in measure.js and the quote in quote.js. They hang
+ * off QApp, which this file sets up at the end. */
+var QApp = (function () {
   'use strict';
 
+  var VERSION = '0.2.0-alpha.1';
   var $ = function (id) { return document.getElementById(id); };
+  /* The one-file edition carries its parts inside itself (tools/bundle.mjs). */
+  function asset(path) { return window.QAssets ? window.QAssets.url(path) : path; }
   var root = document.documentElement;
   var canvas = $('sheet');
   var ctx = canvas.getContext('2d');
@@ -23,14 +29,33 @@
     sample: true,
     done: false,
     units: null,       // null follows the sheet's own notation
-    layers: { rooms: true, openings: true, dims: false },
+    layers: { rooms: true, walls: true, openings: true, dims: false },
     hover: -1,         // room under the pointer
     pick: -1,          // room chosen by click or from the table
     kind: '',          // 'door' | 'window' | 'overall' emphasis from the panel
     view: { k: 1, tx: 0, ty: 0 },
     printing: false,
     userMoved: false,
-    chose: false       // the user picked a sheet tab, so stop choosing for them
+    chose: false,      // the user picked a sheet tab, so stop choosing for them
+    tab: 'measure',
+    engineDone: false  // the engine has reported on every sheet it can see
+  };
+
+  /* What measure.js and quote.js plug in. Each is optional. */
+  var hooks = {
+    overlay: null,     // (sheet, matrix, colors, surface) draws over the sheet
+    click: null,       // (point on screen, event) -> true when a tool used it
+    move: null,        // (point on screen, event) -> true when a tool is active
+    key: null,         // (event) -> true when a tool used it
+    opened: null,      // (file {name, hash, sample}, bytes) a new drawing replaces the old
+    busy: null,        // () -> true while a tool is in use
+    left: null,        // () the desk has moved to another sheet
+    sheet: null,       // (page) a sheet has been read, or read again
+    shown: null,       // (page) another sheet is on the desk
+    done: null,        // () every sheet has been read
+    units: null,
+    print: null,       // (on) -> true when the paper quote is what prints
+    file: null         // (file) -> true when it was a price list or a project
   };
 
   /* ---- Exact numbers ----------------------------------------------------- */
@@ -86,7 +111,7 @@
 
   /* ---- Refusals in plain words ----------------------------------------- */
 
-  var HAND = 'Measure this sheet by hand for now.';
+  var HAND = 'Use Measure by hand to trace what you need.';
   var CLEAN = 'Ask the designer for a PDF plotted straight from CAD.';
   var REASONS = {
     'Not a PDF file': ['This file is not a PDF.', 'Q-Engine reads drawings saved as PDF.',
@@ -105,7 +130,7 @@
     'unpaired wall endpoint': ['The two faces of a wall do not end together.', 'One line of the wall runs past the other.',
       ['Check the wall marked on the drawing.', HAND]],
     'unsupported heavy stroke': ['A heavy line runs at an angle.', 'Q-Engine measures plans with square corners. It found a thick line that is neither level nor plumb.',
-      ['Angled and curved walls have to be measured by hand for now.']],
+      ['Trace angled walls with Measure by hand.']],
     'ambiguous wall grid': ['Some walls are too close together to tell apart.', 'Two wall lines sit almost on top of each other.', [HAND]],
     'wall starts off-grid': ['A wall stops short of its corner.', 'The marked wall does not reach the wall it should meet.',
       ['Check the corner marked on the drawing.', HAND]],
@@ -129,7 +154,7 @@
     'ambiguous dimension set': ['There are too many dimensions on this sheet to sort out.', 'Q-Engine reads one floor plan per sheet.', [HAND]],
     'missing or ambiguous graphic scale': ['The scale bar is missing.',
       'Q-Engine checks the written scale against a drawn scale bar, so a print at the wrong size cannot fool it. This sheet has no bar it can use.',
-      ['Add a graphic scale bar to the sheet, or measure it by hand.']],
+      ['Add a graphic scale bar to the sheet, or trace it with Measure by hand.']],
     'missing graphic scale tick': ['The scale bar is incomplete.', 'A mark on the scale bar is missing a tick.', ['Check the scale bar marked on the drawing.', HAND]],
     'graphic scale endpoint mismatch': 'missing graphic scale tick',
     'dimension and title scale disagree': ['A dimension does not match the drawing.',
@@ -168,13 +193,20 @@
 
   function explain(report) {
     var item = report.review[0], found = report.found || {};
-    if (item.stage === 'pdf' && found.text && item.reason !== 'Unsupported PDF image or XObject') {
+    /* A scan has hardly any line work. A drawing with a logo on it has plenty. */
+    if (item.stage === 'pdf' && found.images && !(found.strokes > 200)) return REASONS['Unsupported PDF image or XObject'];
+    if (item.reason === 'Encrypted PDF is not supported' && state.pictures) {
+      return ['This PDF is protected against changes.', 'The automatic reader does not open protected files, but it can be shown and traced.', [HAND, 'Or ask for an unprotected copy.']];
+    }
+    if (item.stage === 'pdf' && found.text) {
       return ['This sheet uses typed text, which Q-Engine cannot check yet.',
         'It reads drawings whose lettering is plotted as line work, the way CAD stroke fonts plot. This sheet carries ' +
         group(String(found.text)) + ' block' + (found.text === 1 ? '' : 's') + ' of live text instead.',
-        ['Plot again with text as geometry (stroke or SHX fonts, or the "convert text to geometry" option).', HAND]];
+        [HAND, 'If you have the CAD file, plot it with text as geometry (stroke or SHX fonts) and the reader may do it all.']];
     }
-    if (item.stage === 'pdf' && found.images && !found.strokes) return REASONS['Unsupported PDF image or XObject'];
+    if (item.stage === 'pdf' && found.images) {
+      return ['This sheet has pictures placed on it.', 'Logos, photos and shaded areas are pixels. The automatic reader stops at them, because it cannot tell what they cover.', [HAND, CLEAN]];
+    }
     var entry = REASONS[item.reason];
     if (typeof entry === 'string') entry = REASONS[entry];
     return entry || STAGES[item.stage] || DEFAULT;
@@ -186,14 +218,14 @@
     var worker = null, inline = false, handler = function () {};
     function start() {
       try {
-        worker = new Worker('worker.js');
+        worker = new Worker(asset('worker.js'));
         worker.onmessage = function (e) { handler(e.data); };
         worker.onerror = function () { worker = null; inline = true; };
       } catch (err) { inline = true; }
     }
     /* Same protocol as the worker, on this thread. */
     function direct(m) {
-      QEngine.load('qe.wasm').then(function () {
+      QEngine.load(asset('qe.wasm')).then(function () {
         if (m.type === 'retake') return emit(m.job, m.page, m.weight);
         var pages = QEngine.open(new Uint8Array(m.bytes));
         handler({ type: 'opened', job: m.job, pages: pages });
@@ -272,7 +304,7 @@
 
   function prepare(msg) {
     var r = msg.report, strokes = msg.strokes, n = strokes.length / 5;
-    var s = { report: r, ms: msg.ms, count: n, ok: r.status === 'ACCEPTED', rot: r.rotate || 0, rooms: [], revealed: false };
+    var s = { report: r, ms: msg.ms, count: n, ok: r.status === 'ACCEPTED', rot: r.rotate || 0, rooms: [], revealed: false, strokes: strokes, page: msg.page };
     var box = r.page_bbox;
     if (!box && n) {
       box = [Infinity, Infinity, -Infinity, -Infinity];
@@ -300,15 +332,22 @@
     s.walls = Q(t.wall_length);
     s.width = Q(r.dimensions.x[0].inches);
     s.depth = Q(r.dimensions.y[0].inches);
-    s.rooms = t.rooms.map(function (room) {
+    s.rooms = t.rooms.map(function (room, index) {
       var pts = room.corners.map(function (c) { return [gx[c[0]], gy[c[1]]]; });
       var ys = room.corners.map(function (c) { return c[1]; }), xs = room.corners.map(function (c) { return c[0]; });
       return {
-        pts: pts, corners: room.corners, rect: innerRect(room.corners, gx, gy),
+        index: index, pts: pts, corners: room.corners, rect: innerRect(room.corners, gx, gy),
         area: Q(room.area), perimeter: Q(room.perimeter), exactArea: room.area, exactPerimeter: room.perimeter,
         top: Math.max.apply(null, ys), left: Math.min.apply(null, xs), labels: []
       };
     });
+    var at = function (axis, inches) { var i = axis.inches.indexOf(inches); return axis.pt[i]; };
+    s.walled = new Path2D();
+    t.edges.forEach(function (e) {
+      s.walled.moveTo(at(r.grid.x, e[0]), at(r.grid.y, e[1]));
+      s.walled.lineTo(at(r.grid.x, e[2]), at(r.grid.y, e[3]));
+    });
+    s.wallWidth = 8 * 72 / Number(r.scale) / 12 * 0.75;
     /* Lettering that sits inside a room names it. */
     r.notes.forEach(function (note) {
       var cx = (note.bbox[0] + note.bbox[2]) / 2, cy = (note.bbox[1] + note.bbox[3]) / 2;
@@ -447,9 +486,23 @@
       overlay = Math.max(0, (rt - 0.7) / 0.3);
       if (rt >= 1) reveal = null; else requestDraw();
     }
+    /* A sheet is shown as the page itself, with its fills, pictures, typed text
+     * and stamps: whatever the reader could not see, a person has to be able to.
+     * Until that picture is ready the line work stands in. */
+    var pictured = false, inked = s.ok && (reveal || state.printing);
+    if (s.pictured && !inked) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(px, py, pw, ph);
+      ctx.clip();
+      try { pictured = QPage.draw(ctx, s.page, m, W, H, dpr); } catch (err) { s.pictured = false; }
+      ctx.restore();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (pictured !== s.wasPictured) { s.wasPictured = pictured; $('preview-note').hidden = pictured || s.blank || !s.report.preview; }
+    }
     ctx.save();
     ctx.beginPath();
-    ctx.rect(px, py, pw * progress, ph);
+    ctx.rect(px, py, pictured ? 0 : pw * progress, ph);
     ctx.clip();
     ctx.setTransform(dpr * m[0], dpr * m[1], dpr * m[2], dpr * m[3], dpr * m[4], dpr * m[5]);
     ctx.strokeStyle = C.ink;
@@ -463,11 +516,11 @@
     ctx.restore();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalAlpha = 1;
-    if (progress < 1) {
+    if (progress < 1 && !pictured) {
       ctx.fillStyle = C.accent;
       ctx.fillRect(px + pw * progress - 1, py, 1.5, ph);
     }
-    if (s.blank) {
+    if (s.blank && !pictured && !s.pictured) {
       ctx.fillStyle = C.ink2;
       ctx.font = '400 14px ' + getComputedStyle(root).getPropertyValue('--display');
       ctx.textAlign = 'center';
@@ -475,9 +528,12 @@
       return;
     }
     if (overlay <= 0) return;
+    if (pictured) C = PRINT;   // the page is white in either theme
     ctx.globalAlpha = overlay;
     if (s.ok) drawTakeoff(s, m, C); else drawReview(s, m, C);
     ctx.globalAlpha = 1;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (hooks.overlay) hooks.overlay(ctx, s, m, C, surface);
   }
 
   function drawTakeoff(s, m, C) {
@@ -536,6 +592,18 @@
           ctx.fillText(label, cx + 15, cy + 0.5);
         }
       });
+    }
+    /* What the reader took for walls, so that one it missed stands out bare. */
+    if (state.layers.walls && s.walled) {
+      ctx.setTransform(dpr * m[0], dpr * m[1], dpr * m[2], dpr * m[3], dpr * m[4], dpr * m[5]);
+      ctx.strokeStyle = C.accent;
+      ctx.lineCap = 'butt';
+      ctx.lineWidth = Math.max(5 / k, s.wallWidth);
+      var was = ctx.globalAlpha;
+      ctx.globalAlpha = was * 0.42;
+      ctx.stroke(s.walled);
+      ctx.globalAlpha = was;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
     if (state.layers.openings || state.kind === 'door' || state.kind === 'window') {
       r.takeoff.openings.forEach(function (o) {
@@ -686,6 +754,7 @@
       requestDraw();
       return;
     }
+    if (hooks.move && hooks.move(at, e)) return;
     var hit = roomAt(at[0], at[1]);
     canvas.classList.toggle('pointing', hit >= 0);
     if (hit !== state.hover) { state.hover = hit; markRows(); requestDraw(); }
@@ -694,10 +763,13 @@
     pointers.delete(e.pointerId);
     canvas.classList.remove('grabbing');
     if (drag && !drag.moved && e.type === 'pointerup') {
-      var at = local(e), hit = roomAt(at[0], at[1]);
-      state.pick = hit === state.pick ? -1 : hit;
-      markRows(true);
-      requestDraw();
+      var at = local(e);
+      if (!(hooks.click && hooks.click(at, e))) {
+        var hit = roomAt(at[0], at[1]);
+        state.pick = hit === state.pick ? -1 : hit;
+        markRows(true);
+        requestDraw();
+      }
     }
     drag = null;
     pinch = 0;
@@ -713,6 +785,7 @@
     zoomAt(Math.exp(-e.deltaY * unit * (e.ctrlKey ? 0.012 : 0.0018)), at[0], at[1]);
   }, { passive: false });
   canvas.addEventListener('keydown', function (e) {
+    if (hooks.key && hooks.key(e)) { e.preventDefault(); return; }
     var step = 60, v = state.view, handled = true;
     if (e.key === '+' || e.key === '=') zoomAt(1.3, surface.W / 2, surface.H / 2);
     else if (e.key === '-' || e.key === '_') zoomAt(1 / 1.3, surface.W / 2, surface.H / 2);
@@ -809,13 +882,28 @@
     text('cert-hash', r.certificate_sha256);
   }
 
+  /* Anything wrong with the picture of the page is said beside it. */
+  function pageNote() {
+    var s = state.sheets[state.current], words = '';
+    if (s && s.pictured) words = QPage.status(state.current).message || '';
+    else if (s) words = s.unseen || (s.ok || s.count ? state.bookError : '');
+    if (s && s.info && s.info.marks) {
+      words = (words ? words + ' ' : '') + (s.info.marks === 1 ? 'There is a mark-up on this page. The' : 'There are ' + s.info.marks + ' mark-ups on this page. The') +
+        ' reader does not read notes or stamps added on top of a drawing, so read them yourself.';
+    }
+    text('page-note', words);
+    $('page-note-cell').hidden = !words;
+  }
+
   function renderReview(s) {
     var r = s.report, item = r.review[0], words = explain(r);
     text('review-what', words[0]);
     text('review-why', words[1]);
     var list = $('review-todo');
     list.textContent = '';
-    words[2].forEach(function (line) {
+    var todo = words[2].filter(function (line) { return line !== HAND || $('status').dataset.state !== 'hand'; });
+    $('review-do').hidden = !todo.length;
+    todo.forEach(function (line) {
       var li = document.createElement('li');
       li.textContent = line;
       list.appendChild(li);
@@ -839,7 +927,7 @@
       b.appendChild(dot);
       b.appendChild(document.createTextNode('Sheet ' + (i + 1)));
       b.setAttribute('aria-current', i === state.current ? 'true' : 'false');
-      b.setAttribute('aria-label', 'Sheet ' + (i + 1) + (s ? (s.ok ? ', measured' : ', needs review') : ', reading'));
+      b.setAttribute('aria-label', 'Sheet ' + (i + 1) + (s ? (s.ok ? ', measured' : ', to trace by hand') : ', reading'));
       b.disabled = !s;
       b.addEventListener('click', function () { state.chose = true; show(i); });
       nav.appendChild(b);
@@ -851,7 +939,7 @@
     var line = state.name;
     if (state.pages > 1) {
       line += ' · ' + state.pages + ' sheets';
-      if (state.done) line += ' · ' + good + ' measured' + (ready.length - good ? ', ' + (ready.length - good) + ' for review' : '');
+      if (state.done) line += ' · ' + good + ' measured' + (ready.length - good ? ', ' + (ready.length - good) + ' to trace' : '');
     }
     text('doc', line);
   }
@@ -868,12 +956,14 @@
       text('headline', 'Reading the sheet');
       text('subline', '');
       $('accepted').hidden = $('review').hidden = true;
+      pageNote();
+      if (hooks.shown) hooks.shown(state.current);
       return;
     }
     var where = state.pages > 1 ? 'Sheet ' + (state.current + 1) + ' of ' + state.pages : 'One sheet';
     $('accepted').hidden = !s.ok;
     $('review').hidden = s.ok;
-    $('preview-note').hidden = !(s.report.preview && !s.blank);
+    $('preview-note').hidden = !(s.report.preview && !s.blank) || !!s.wasPictured;
     document.querySelector('.layers').hidden = !s.ok;
     if (s.ok) {
       var hash = s.report.certificate_sha256.toUpperCase();
@@ -884,22 +974,33 @@
       text('subline', where + ' · scale ' + scaleText(s.report));
       renderAccepted(s);
     } else {
-      status.dataset.state = 'review';
-      text('stamp-word', 'Review');
-      text('stamp-sub', 'not measured');
-      text('headline', 'Sent back for review');
-      text('subline', where + ' · no numbers are reported for it');
+      /* Most drawings are in a form the reader does not take. Nothing is wrong
+       * with them, so the tools come first. A fault in the drawing itself, or a
+       * file that cannot be shown, is said first. */
+      var fine = (s.report.review[0].stage === 'pdf' || s.report.review[0].stage === 'app') && state.pictures > state.current && !s.unseen;
+      status.dataset.state = fine ? 'hand' : 'review';
+      text('stamp-word', fine ? 'By hand' : 'Review');
+      text('stamp-sub', fine ? 'ready to trace' : 'not verified');
+      text('headline', fine ? 'Ready to measure by hand' : 'This one needs you');
+      text('subline', where + (fine ? ' · you click, the app does the arithmetic' : ' · it could not be measured automatically'));
+      text('review-label', fine ? 'Why it was not measured automatically' : 'What happened');
       renderReview(s);
     }
+    /* Before the reasons when there is nothing to fix, after them otherwise. */
+    $('review').parentNode.insertBefore($('hand'), status.dataset.state === 'hand' ? $('review') : $('review').nextSibling);
     $('units-imperial').setAttribute('aria-pressed', String(units() === 'imperial'));
     $('units-metric').setAttribute('aria-pressed', String(units() === 'metric'));
     markRows();
+    pageNote();
+    if (hooks.shown) hooks.shown(state.current);
   }
 
   function show(i, quiet) {
     var s = state.sheets[i];
     if (!s) return;
+    var moved = state.current !== i;
     state.current = i;
+    if (moved && hooks.left) hooks.left();
     state.hover = state.pick = -1;
     state.kind = kept = '';
     ['cell-doors', 'cell-windows', 'cell-overall'].forEach(function (id) { $(id).setAttribute('aria-pressed', 'false'); });
@@ -908,6 +1009,7 @@
     state.view = fitView(s, surface.W, surface.H);
     if (!s.revealed && !reduceMotion && !quiet) reveal = { sheet: s, start: performance.now(), dur: Math.min(1100, 520 + s.count / 40) };
     s.revealed = true;
+    picture(s, i);
     render();
     requestDraw();
   }
@@ -919,7 +1021,7 @@
     $('layer-' + name).setAttribute('aria-pressed', String(on));
     requestDraw();
   }
-  ['rooms', 'openings', 'dims'].forEach(function (name) {
+  ['rooms', 'walls', 'openings', 'dims'].forEach(function (name) {
     $('layer-' + name).addEventListener('click', function () { setLayer(name, !state.layers[name]); });
   });
   /* Doors, windows and overall size light up on the drawing: on hover for a
@@ -939,7 +1041,7 @@
     el.setAttribute('aria-pressed', 'false');
   });
   ['imperial', 'metric'].forEach(function (name) {
-    $('units-' + name).addEventListener('click', function () { state.units = name; render(); requestDraw(); });
+    $('units-' + name).addEventListener('click', function () { state.units = name; render(); requestDraw(); if (hooks.units) hooks.units(); });
   });
 
   function store(key, value) {
@@ -974,12 +1076,20 @@
   /* ---- Copy, CSV, print ------------------------------------------------------- */
 
   var toastTimer = 0;
-  function toast(message) {
+  /* A passing note, with one thing to press if it can be taken back. */
+  function toast(message, action, fn) {
     var el = $('toast');
     el.textContent = message;
     el.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { el.hidden = true; }, 2200);
+    if (action) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = action;
+      b.addEventListener('click', function () { el.hidden = true; fn(); });
+      el.appendChild(b);
+    }
+    toastTimer = setTimeout(function () { el.hidden = true; }, action ? 8000 : Math.max(2200, message.length * 55));
   }
   function copy(value, done) {
     var ok = function () { toast(done); }, fail = function () { toast('Copying is blocked here. Select the text instead.'); };
@@ -996,6 +1106,14 @@
   }
   function stem() {
     return state.name.replace(/\.pdf$/i, '').replace(/[^\w.-]+/g, '-') + (state.pages > 1 ? '-sheet-' + (state.current + 1) : '');
+  }
+
+  /* One spreadsheet cell. Lettering comes off a stranger's drawing, so a cell
+   * that a spreadsheet would run as a formula is kept as plain text. */
+  function csvCell(v) {
+    v = String(v);
+    if (/^[=+\-@\t\r]/.test(v) && !/^[+-]?[\d.,]+$/.test(v)) v = "'" + v;
+    return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
   }
 
   function summary(s) {
@@ -1018,7 +1136,7 @@
 
   function csv(s) {
     var r = s.report, t = r.takeoff, i = UNITS.imperial, m = UNITS.metric;
-    var q = function (v) { v = String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    var q = csvCell;
     var rows = [
       ['Q-Engine takeoff'], ['File', state.name], ['Sheet', state.current + 1], ['Scale', scaleText(r)],
       ['Floor area (sq ft)', i.area(s.area, true)], ['Floor area (m2)', m.area(s.area, true)],
@@ -1043,6 +1161,7 @@
   $('print').addEventListener('click', function () { window.print(); });
   window.addEventListener('beforeprint', function () {
     var s = current();
+    if (hooks.print && hooks.print(true)) return;
     if (!s) return;
     state.printing = true;
     state.saved = { view: state.view, surface: surface, moved: state.userMoved };
@@ -1054,6 +1173,8 @@
     draw(performance.now());
   });
   window.addEventListener('afterprint', function () {
+    if (hooks.print) hooks.print(false);
+    if (!state.printing) return;
     state.printing = false;
     if (state.saved) { state.userMoved = state.saved.moved; state.view = state.saved.view; }
     resize();
@@ -1077,21 +1198,118 @@
 
   /* ---- Files -------------------------------------------------------------------- */
 
+  /* A short name for a file's contents, so work done on a drawing comes back
+   * when the same drawing is opened again. */
+  function fingerprint(bytes) {
+    var weak = function () {
+      var v = new Uint8Array(bytes), a = 0x811c9dc5, b = 0x01000193;
+      for (var i = 0; i < v.length; i++) { a = Math.imul(a ^ v[i], 16777619); b = Math.imul(b + v[i], 2654435761) ^ (b >>> 13); }
+      return 'w' + v.length.toString(16) + '-' + (a >>> 0).toString(16) + (b >>> 0).toString(16);
+    };
+    try {
+      return crypto.subtle.digest('SHA-256', bytes).then(function (d) {
+        return Array.prototype.map.call(new Uint8Array(d), function (x) { return x.toString(16).padStart(2, '0'); }).join('');
+      }).catch(weak);
+    } catch (err) { return Promise.resolve(weak()); }
+  }
+
+  var asked = 0;
   function measure(bytes, name, sample) {
-    state.job++;
-    state.sheets = [];
-    state.pages = 1;
-    state.current = 0;
-    state.done = false;
-    state.name = name;
-    state.sample = !!sample;
-    state.chose = false;
-    state.hover = state.pick = -1;
-    reveal = anim = null;
-    $('weight').value = '0.62';
-    render();
-    requestDraw();
-    runner.post({ type: 'open', job: state.job, bytes: bytes, weight: 0.62 }, [bytes]);
+    var turn = ++asked;
+    return fingerprint(bytes).then(function (hash) {
+      if (turn !== asked) return;
+      state.job++;
+      state.sheets = [];
+      state.pages = 1;
+      state.current = 0;
+      state.done = state.engineDone = false;
+      state.name = name;
+      state.sample = !!sample;
+      state.chose = false;
+      state.userMoved = false;
+      state.hover = state.pick = -1;
+      reveal = anim = null;
+      $('weight').value = '0.62';
+      /* The engine takes the bytes away with it, so the page view gets a copy. */
+      var copy = bytes.slice(0), job = state.job;
+      if (hooks.opened) hooks.opened({ name: name, hash: hash, sample: !!sample });
+      render();
+      requestDraw();
+      runner.post({ type: 'open', job: job, bytes: bytes, weight: 0.62 }, [bytes]);
+      state.pictures = 0;
+      state.bookError = '';
+      state.book = QPage.open(copy).then(function (d) {
+        if (job !== state.job) return 0;
+        state.pictures = d.pages;
+        render();
+        return d.pages;
+      }, function (err) {
+        if (job === state.job && err.code !== 'replaced') { state.bookError = err.message; render(); }
+        return 0;
+      });
+    });
+  }
+
+  /* A page the engine never reached is still a page someone can trace. */
+  function unread(page, reason) {
+    return { type: 'sheet', page: page, ms: 0, strokes: new Float32Array(0),
+      report: { status: 'ABSTAIN_NEEDS_REVIEW', page: page, pages: 0, rotate: 0, page_bbox: null, stats: {}, preview: false, found: {},
+        review: [{ stage: 'app', reason: reason, bbox: null }] } };
+  }
+
+  /* The page view knows the size, turn and typed text of any page. */
+  function picture(s, page) {
+    if (s.asked) return;
+    s.asked = true;
+    var job = state.job;
+    state.book.then(function (pages) {
+      if (job !== state.job || page >= pages) return null;
+      return QPage.info(page);
+    }).then(function (info) {
+      if (!info || job !== state.job || state.sheets[page] !== s) return;
+      s.info = info;
+      s.pictured = true;
+      if (!s.ok) {
+        s.box = info.box;
+        s.rot = info.rotate;
+        if (state.current === page && !state.userMoved) state.view = fitView(s, surface.W, surface.H);
+      }
+      if (hooks.sheet) hooks.sheet(page);
+      if (state.current === page) render();
+      requestDraw();
+    }).catch(function (err) {
+      if (job !== state.job || state.sheets[page] !== s) return;
+      s.unseen = String((err && err.message) || err);
+      if (state.current === page) render();
+    });
+  }
+
+  function place(m) {
+    var again = state.sheets[m.page] === null;
+    var s = state.sheets[m.page] = prepare(m);
+    if (hooks.sheet) hooks.sheet(m.page);
+    /* Land on the first sheet, then prefer the first one that measured. */
+    var landed = state.sheets[state.current];
+    if (again || m.page === state.current) show(m.page);
+    else if (landed && !landed.ok && s.ok && !state.userMoved && !state.chose && !(hooks.busy && hooks.busy())) show(m.page);
+    else render();
+  }
+
+  function finish() {
+    state.engineDone = true;
+    var job = state.job;
+    state.book.then(function (pages) {
+      if (job !== state.job) return;
+      /* The engine gave up on the file as a whole, but it can still be shown. */
+      if (pages > state.pages) {
+        var first = state.sheets[0], why = first && !first.ok ? first.report.review[0].reason : 'unread';
+        state.pages = pages;
+        for (var i = 0; i < pages; i++) if (!state.sheets[i]) place(unread(i, why));
+      }
+      state.done = true;
+      render();
+      if (hooks.done) hooks.done();
+    });
   }
 
   runner.on(function (m) {
@@ -1100,36 +1318,25 @@
       state.pages = Math.max(m.pages, 1);
       render();
     } else if (m.type === 'sheet') {
-      var again = state.sheets[m.page] === null;
-      state.sheets[m.page] = prepare(m);
-      if (m.report.engine) text('version', 'Q-Engine ' + m.report.engine.replace(/^q-engine\s*/i, '') + '. Runs entirely on this device; nothing is uploaded.');
-      /* Land on the first sheet, then prefer the first one that measured. */
-      var landed = state.sheets[state.current];
-      if (again || m.page === state.current) show(m.page);
-      else if (landed && !landed.ok && state.sheets[m.page].ok && !state.userMoved && !state.chose) show(m.page);
-      else render();
+      if (m.report.engine) text('version', 'Q-Engine ' + VERSION + ', reader ' + m.report.engine.replace(/^q-engine\s*/i, '') + '. Runs entirely on this device; nothing is uploaded.');
+      place(m);
     } else if (m.type === 'done') {
-      state.done = true;
-      renderDoc();
+      finish();
     } else if (m.type === 'error') {
-      state.pages = 1;
-      state.sheets = [prepare({
-        report: { status: 'ABSTAIN_NEEDS_REVIEW', page: 0, pages: 0, rotate: 0, page_bbox: null, stats: {}, preview: false, found: {},
-          review: [{ stage: 'app', reason: m.message, bbox: null }] },
-        strokes: new Float32Array(0), ms: 0
-      })];
-      REASONS[m.message] = ['Q-Engine could not start.', m.message, ['Reload the page. If it keeps happening, try a current version of Chrome, Edge, Firefox or Safari.']];
-      show(0);
+      REASONS[m.message] = ['The automatic reader stopped.', m.message, [HAND, 'If it keeps happening, use Report a problem at the bottom.']];
+      for (var i = 0; i < state.pages; i++) if (!state.sheets[i]) place(unread(i, m.message));
+      finish();
     }
   });
 
   function openFile(file) {
     if (!file) return;
+    if (hooks.file && hooks.file(file)) return;
     file.arrayBuffer().then(function (bytes) { measure(bytes, file.name || 'drawing.pdf', false); },
       function () { toast('That file could not be read.'); });
   }
   function openSample(url, name) {
-    fetch(url).then(function (r) {
+    fetch(asset(url)).then(function (r) {
       if (!r.ok) throw new Error('missing');
       return r.arrayBuffer();
     }).then(function (bytes) { measure(bytes, name, true); }, function () {
@@ -1167,14 +1374,24 @@
 
   /* ---- Start ---------------------------------------------------------------------- */
 
-  readColors();
-  if (window.ResizeObserver) new ResizeObserver(resize).observe(canvas); else window.addEventListener('resize', resize);
-  resize();
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(requestDraw);
-  text('version', 'Runs entirely on this device. Nothing is uploaded.');
-  render();
-  openSample('samples/cottage.pdf', 'Sample cottage plan');
-  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol) && root.getAttribute('data-host') !== 'artifact') {
-    navigator.serviceWorker.register('sw.js').catch(function () {});
+  function start() {
+    readColors();
+    if (window.ResizeObserver) new ResizeObserver(resize).observe(canvas); else window.addEventListener('resize', resize);
+    resize();
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(requestDraw);
+    text('version', 'Q-Engine ' + VERSION + '. Runs entirely on this device; nothing is uploaded.');
+    QPage.onupdate = function () { pageNote(); requestDraw(); };
+    render();
+    openSample('samples/cottage.pdf', 'Sample cottage plan');
+    if ('serviceWorker' in navigator && !window.QAssets && /^https?:$/.test(location.protocol) && root.getAttribute('data-host') !== 'artifact') {
+      navigator.serviceWorker.register('sw.js').catch(function () {});
+    }
   }
+
+  return {
+    VERSION: VERSION, $: $, state: state, hooks: hooks, canvas: canvas, start: start, asset: asset, sheet: current,
+    render: render, requestDraw: requestDraw, show: show, units: units, UNITS: UNITS, scaleText: scaleText,
+    matrix: function (s) { return matrix(s, state.view); }, toScreen: toScreen, toPage: toPage,
+    toast: toast, copy: copy, save: save, store: store, csvCell: csvCell, text: text, stem: stem, openFile: openFile
+  };
 })();

@@ -1,8 +1,10 @@
 # Build outputs. web/qe.wasm is the one exception: it is committed so the app
 # can be served straight from a checkout, and rebuilt by `make`.
 build/
+dist/
 *.o
 __pycache__/
+node_modules/
 *.pyc
 
 # No client drawings in git, ever. The only PDFs tracked are the synthetic
@@ -15,3 +17,5 @@ client-data/
 local-projects/
 *.xlsx
 *.xls
+*.qproject.json
+private-rates/

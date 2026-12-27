@@ -3,6 +3,7 @@
 #   make            native CLI (build/qe) and the WebAssembly module (web/qe.wasm)
 #   make test       engine, checker, decompressor and WebAssembly tests
 #   make test-ui    the interface, driven in a headless browser (needs Playwright)
+#   make dist       the whole app as one HTML file, dist/q-engine-alpha.html
 #   make samples    regenerate the demo sheets under web/samples
 #   make serve      serve the app at http://localhost:8000
 #
@@ -37,14 +38,21 @@ samples: build/qe
 
 test: all
 	$(PYTHON) -m unittest discover -s tests -v
+	node --test tests/exact.test.mjs tests/pricing.test.mjs tests/takeoff.test.mjs
 
-test-ui: all
+test-ui: all dist
 	node tests/ui_smoke.mjs
+	node tests/pageview_smoke.mjs
+	node tests/quote_ui.mjs
+
+# One file a tester can open with a double click.
+dist: all
+	node tools/bundle.mjs dist/q-engine-alpha.html
 
 serve: all
 	$(PYTHON) -m http.server 8000 --directory web
 
 clean:
-	rm -rf build web/qe.wasm
+	rm -rf build dist web/qe.wasm
 
-.PHONY: all samples test test-ui serve clean
+.PHONY: all samples test test-ui dist serve clean

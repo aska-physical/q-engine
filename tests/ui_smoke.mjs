@@ -20,7 +20,7 @@ try {
 }
 
 const web = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
-const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.wasm': 'application/wasm',
+const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json',
   '.pdf': 'application/pdf', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json' };
 const server = createServer(async (req, res) => {
   const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
@@ -82,8 +82,8 @@ check('the drawing was painted', await page.evaluate(() => {
 await page.click('[data-sample="samples/drawing-set.pdf"]');
 await page.waitForFunction(() => document.querySelectorAll('#sheets button:not([disabled])').length === 3);
 check('a set lists its sheets', (await text(page, 'doc')).includes('3 sheets'));
-await page.waitForFunction(() => document.getElementById('doc').textContent.includes('for review'));
-check('the set is summarised', (await text(page, 'doc')).includes('2 measured, 1 for review'), await text(page, 'doc'));
+await page.waitForFunction(() => document.getElementById('doc').textContent.includes('to trace'));
+check('the set is summarised', (await text(page, 'doc')).includes('2 measured, 1 to trace'), await text(page, 'doc'));
 await page.locator('#sheets button').nth(2).click();
 await settled(page, 'review');
 check('a wrong dimension is explained in plain words', (await text(page, 'review-what')) === 'A dimension does not match the drawing.');

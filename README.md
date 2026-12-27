@@ -1,10 +1,17 @@
 # q-engine
 
-Drop a blueprint PDF, get the measurements: floor area, wall length, every room with its area and perimeter, doors, windows, overall size and scale.
+Open a blueprint PDF, measure it, and get a priced material order: what to buy, in whole packs, by delivery, with markup and tax, on a quote you can print.
 
-Every number is checked against the dimensions drawn on the sheet before it is shown. A sheet that cannot be proven is sent back for review with the problem circled on the drawing. It is never guessed.
+There are two ways to measure, and the app always says which one a number came from.
 
-It is built for contractors and foremen: one screen, one action, plain words. The drawing is measured on the device that opens it. Nothing is uploaded, and it keeps working with no signal.
+- **Verified.** On clean CAD plots the engine reads the plan by itself: floor area, walls, rooms, doors, windows. Every number is checked against the dimensions drawn on the sheet before it is shown.
+- **By hand.** On everything else, scans and typed-text PDFs included, the page is shown and a person traces it. The app sets the scale from a known dimension, checks it against a second one, and does the arithmetic.
+
+A total appears only when every line has an answer. Nothing is guessed to fill a gap.
+
+The drawing, the prices and the quote stay on the device that opens them. Nothing is uploaded, and it keeps working with no signal.
+
+This is an alpha. [docs/ALPHA.md](docs/ALPHA.md) is the guide for testers.
 
 ## Use it
 
@@ -12,14 +19,34 @@ It is built for contractors and foremen: one screen, one action, plain words. Th
 make serve          # http://localhost:8000
 ```
 
+`make dist` packs the whole app into `dist/q-engine-alpha.html`, one file that opens with a double click. That is the easiest thing to hand a tester.
+
 `web/qe.wasm` is committed, so there is nothing to build first: `python3 -m http.server --directory web` does the same. To deploy, copy `web/` to any static host.
 
 Open the page and a sample plan is already measured. Drop a PDF anywhere on it, or use **Open a PDF**.
 
 - **Verified** sheets show the floor area, the summary figures and the room table. Hover or tap a room to find it on the drawing. Switch between feet-inches and metres at any time; conversions are exact, then rounded once for display.
-- **Review** sheets show what happened, what to do about it, and where on the sheet it is. No numbers are shown for them.
+- On a verified sheet one question is left to a person: is every wall marked? The reader finds walls drawn as two heavy lines. One drawn finer, or filled solid, is missed without a trace, so its numbers go into a quote only after someone has looked.
+- **By hand** sheets open straight into the tracing tools. The reason the engine declined is given below them.
+- **Review** sheets have a fault worth fixing first, such as a dimension that does not match the drawing. The app says what and circles where.
 - A multi-page PDF is a drawing set: each sheet gets its own verdict.
 - **Copy summary**, **Download CSV** and **Print** hand the result on. The CSV carries the exact fractions as well as the rounded figures.
+
+## From measurement to quote
+
+Each line of the **Quote** tab ties a measurement to a material: *outside walls × 8 ft high, 1 sheet for every 32 sq ft, second delivery*. The app works out the rest and shows every step.
+
+1. Quantity, in exact fractions, with units checked: an area cannot buy concrete until it has a thickness.
+2. Waste, then the least the supplier will sell, then up to a whole pack. Lines for the same material on the same delivery are pooled first; deliveries never share a pack.
+3. Price, overhead, profit on top of overhead, tax, rounding. The money is worked out twice, two ways, and shown only if both agree to the cent.
+
+**Price lists** are CSV or JSON. The columns are described in [docs/ALPHA.md](docs/ALPHA.md); `web/samples/price-list.json` is a made-up example. It is the format of `rate_card.py` in blueprint-quote-engine, with one addition both now share: `order_multiple`, the pack size. A price list opened from CSV has no tax rate, so the app asks for one.
+
+**Recipes** remember which materials go with which measurement, so the next drawing starts filled in. A line that cannot find its measurement asks for it.
+
+A quote carries conditions whenever a quantity was traced or typed by hand, or a scale was never checked. The printed quote shows quantities and a price per delivery; costs and markup stay in the order list.
+
+Work is kept in the browser and comes back when the same PDF is opened. **Save project** writes it to a file, without the drawing.
 
 From a terminal:
 
@@ -29,16 +56,16 @@ build/qe takeoff plan.pdf            # one JSON report; exit 0 verified, 2 revie
 build/qe takeoff set.pdf --all       # every sheet
 ```
 
-## What it can read today
+## What it can read by itself today
 
-This is the honest boundary, and it is the same one as the engine it descends from. A sheet is measured only when all of these hold:
+This is the honest boundary, and it is the same one as the engine it descends from. A sheet is measured automatically only when all of these hold:
 
-- It is a vector PDF plotted from CAD, with lettering plotted as line work in one of the three stroke faces the engine knows. Scans, and PDFs whose text is live font text, are sent to review.
-- Walls are double lines, level or plumb. Angled and curved walls are sent to review.
+- It is a vector PDF plotted from CAD, with lettering plotted as line work in one of the three stroke faces the engine knows. Scans, and PDFs whose text is live font text, are left to be traced by hand.
+- Walls are double lines, level or plumb. Angled and curved walls stop it.
 - One plan per sheet, with a room-by-room dimension string and an overall dimension along two sides.
 - The sheet states one scale and carries a graphic scale bar that agrees with it.
 
-Most drawings in the wild fail at least one of these today and will be sent to review with an explanation. That is deliberate: the product's promise is that a number on screen is right, not that every sheet gets a number. Widening the boundary (live text, more lettering styles, angled walls) is the main line of future work.
+Most drawings in the wild fail at least one of these. Of 31 pages of real and published drawings collected from public sources for this alpha, none was measured automatically, and all 31 stopped at the same first hurdle: the PDF carries typed text, pictures or shading effects the reader does not take. So plan on tracing by hand. Widening the boundary (typed text first, then pictures and effects, angled walls) is the main line of future work.
 
 ## How it is built
 
@@ -68,7 +95,19 @@ Model quantities are exact rationals over 1280-bit integers. Floating point is u
 
 `core/check.c` shares no arithmetic with the rest of the core. It is a line-by-line port of `formal/Check.lean`, the Lean 4 specification, with its own big integers.
 
-The interface in `web/` is plain HTML, CSS and JavaScript with no framework and no dependencies: 24 KB gzipped, plus two self-hosted typefaces. The engine runs in a Web Worker; `sw.js` keeps the app available offline and never caches a user's drawing.
+The app in `web/` is plain HTML, CSS and JavaScript with no framework:
+
+```
+exact.js      fractions of whole numbers, units, and lengths as people write them
+pricing.js    price lists and the money
+takeoff.js    scales, traced shapes, recipes, project files
+pageview.js   draws any PDF page, scans included, in the engine's coordinates
+app.js        the desk: opening files, the sheet, the engine's results
+measure.js    tracing by hand
+quote.js      the quote, the paper copy, keeping the work
+```
+
+Pages are drawn by [pdf.js](https://github.com/mozilla/pdf.js), vendored in `web/vendor/pdfjs`. It is used for the picture and for suggesting the scales written on a sheet. No automatic quantity comes from it. The engine and pdf.js run in Web Workers; `sw.js` keeps the app available offline and never caches a user's drawing.
 
 ## Relationship to blueprint-quote-engine
 
@@ -80,7 +119,9 @@ It is tested for exact agreement with the reference (see below). The known diffe
 - A damaged cross-reference table is refused rather than repaired.
 - A quantity too large for 1280-bit integers is refused, where the reference has no ceiling.
 
-Not carried over: rate cards and quote pricing, the CNN glyph decoder and the raster fallbacks. Pricing a verified takeoff is the natural next layer.
+`web/pricing.js` follows `rate_card.py` and `quote_engine.py`, and is held to them by `tools/quote_parity.py`. Where they differ the app refuses more, for example a price list with an unknown or repeated field name.
+
+Not carried over: the CNN glyph decoder, the raster fallbacks, and the guard rail, riser and fixture calculators.
 
 ## Verification
 

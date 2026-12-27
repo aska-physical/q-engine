@@ -1,7 +1,7 @@
 {
-  "name": "Q-Engine blueprint takeoff",
+  "name": "Q-Engine blueprint takeoff and quote",
   "short_name": "Q-Engine",
-  "description": "Drop a blueprint PDF, get verified measurements. Runs entirely on your device.",
+  "description": "Blueprint PDF in, priced material quote out. Runs entirely on your device.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

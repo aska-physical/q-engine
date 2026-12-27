@@ -1,0 +1,166 @@
+{
+  "schema_version": "1.0",
+  "source": "SYNTHETIC_EXAMPLE_DO_NOT_BID",
+  "currency": "CAD",
+  "tax_rate": "0.13",
+  "overhead_rate": "0.10",
+  "profit_rate": "0.08",
+  "mobilization_cents": 35000,
+  "rounding": "half_up_cent",
+  "items": [
+    {
+      "code": "CONC_FOOTING_M3",
+      "description": "Ready-mix concrete, footings, 20 MPa",
+      "unit": "m3",
+      "material_cents": 21000,
+      "labour_cents": 9500,
+      "equipment_cents": 2500,
+      "waste_factor": "0.05",
+      "min_billable_qty": "1",
+      "order_multiple": "0.25"
+    },
+    {
+      "code": "CONC_SLAB_M3",
+      "description": "Ready-mix concrete, slab on grade, 25 MPa",
+      "unit": "m3",
+      "material_cents": 22500,
+      "labour_cents": 8500,
+      "equipment_cents": 3000,
+      "waste_factor": "0.05",
+      "min_billable_qty": "1",
+      "order_multiple": "0.25"
+    },
+    {
+      "code": "REBAR_10M_KG",
+      "description": "10M rebar, 6 m bars, 4.71 kg each",
+      "unit": "kg",
+      "material_cents": 240,
+      "labour_cents": 180,
+      "equipment_cents": 20,
+      "waste_factor": "0.07",
+      "min_billable_qty": "0",
+      "order_multiple": "4.71"
+    },
+    {
+      "code": "POLY_6MIL_ROLL",
+      "description": "6 mil poly vapour barrier, 10 x 100 ft roll, covers 1,000 sq ft",
+      "unit": "ea",
+      "material_cents": 9500,
+      "labour_cents": 14000,
+      "equipment_cents": 0,
+      "waste_factor": "0.10",
+      "min_billable_qty": "0",
+      "order_multiple": "1"
+    },
+    {
+      "code": "STUD_2X4X8",
+      "description": "2x4x8 ft SPF stud",
+      "unit": "ea",
+      "material_cents": 425,
+      "labour_cents": 375,
+      "equipment_cents": 25,
+      "waste_factor": "0.10",
+      "min_billable_qty": "0",
+      "order_multiple": "1"
+    },
+    {
+      "code": "PLATE_2X4_LF",
+      "description": "2x4 SPF plate, 16 ft lengths",
+      "unit": "lf",
+      "material_cents": 60,
+      "labour_cents": 110,
+      "equipment_cents": 5,
+      "waste_factor": "0.05",
+      "min_billable_qty": "0",
+      "order_multiple": "16"
+    },
+    {
+      "code": "SUBFLOOR_4X8",
+      "description": "3/4 in tongue and groove subfloor, 4x8 sheet",
+      "unit": "ea",
+      "material_cents": 4800,
+      "labour_cents": 2400,
+      "equipment_cents": 150,
+      "waste_factor": "0.08",
+      "min_billable_qty": "0",
+      "order_multiple": "1"
+    },
+    {
+      "code": "SHEATH_OSB_4X8",
+      "description": "7/16 in OSB wall sheathing, 4x8 sheet",
+      "unit": "ea",
+      "material_cents": 2200,
+      "labour_cents": 1600,
+      "equipment_cents": 100,
+      "waste_factor": "0.08",
+      "min_billable_qty": "0",
+      "order_multiple": "1"
+    },
+    {
+      "code": "INSUL_R20_BAG",
+      "description": "R20 batt insulation, bag covers 80 sq ft",
+      "unit": "ea",
+      "material_cents": 7200,
+      "labour_cents": 4800,
+      "equipment_cents": 0,
+      "waste_factor": "0.05",
+      "min_billable_qty": "0",
+      "order_multiple": "1"
+    },
+    {
+      "code": "DRYWALL_4X8",
+      "description": "1/2 in drywall, 4x8 sheet",
+      "unit": "ea",
+      "material_cents": 1850,
+      "labour_cents": 2600,
+      "equipment_cents": 50,
+      "waste_factor": "0.10",
+      "min_billable_qty": "0",
+      "order_multiple": "1"
+    },
+    {
+      "code": "COMPOUND_PAIL",
+      "description": "Drywall joint compound, 17 L pail",
+      "unit": "ea",
+      "material_cents": 2450,
+      "labour_cents": 1500,
+      "equipment_cents": 0,
+      "waste_factor": "0.05",
+      "min_billable_qty": "0",
+      "order_multiple": "1"
+    },
+    {
+      "code": "DOOR_INT_EA",
+      "description": "Interior door, pre-hung, with hardware",
+      "unit": "ea",
+      "material_cents": 18500,
+      "labour_cents": 11000,
+      "equipment_cents": 0,
+      "waste_factor": "0",
+      "min_billable_qty": "0",
+      "order_multiple": "1"
+    },
+    {
+      "code": "WINDOW_EA",
+      "description": "Vinyl window, double glazed, standard size",
+      "unit": "ea",
+      "material_cents": 42000,
+      "labour_cents": 18000,
+      "equipment_cents": 1500,
+      "waste_factor": "0",
+      "min_billable_qty": "0",
+      "order_multiple": "1"
+    },
+    {
+      "code": "BASEBOARD_LF",
+      "description": "3 in painted baseboard, 16 ft lengths",
+      "unit": "lf",
+      "material_cents": 145,
+      "labour_cents": 210,
+      "equipment_cents": 0,
+      "waste_factor": "0.08",
+      "min_billable_qty": "0",
+      "order_multiple": "16"
+    }
+  ]
+}
