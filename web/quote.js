@@ -18,6 +18,11 @@
   var waiting = null;     // a project whose drawing has not been opened yet
   var wantSample = false; // fill in the sample recipe once the sample is read
   var broken = false;     // the device would not save
+  var cardLost = false;   // nor the price list, which is a longer story
+  var cleared = false;    // told to forget everything, so nothing is kept again until a drawing is opened
+  var elsewhere = false;  // the same drawing is being worked on in another tab
+  var stored = null;      // this drawing's saved work, as this tab last read or wrote it
+  var cardFault = '';     // why the last price list was not loaded
 
   function el(name, cls, words) {
     var e = document.createElement(name);
@@ -26,11 +31,24 @@
     if (name === 'button') e.type = 'button';
     return e;
   }
-  function id() { return 'l' + Date.now().toString(36) + Math.floor(Math.random() * 46656).toString(36); }
+  var made = 0;
+  function id() { return 'l' + Date.now().toString(36) + (made++).toString(36) + Math.floor(Math.random() * 46656).toString(36); }
   function dollars(cents) { return '$' + X.money(cents); }
   function unitName(u) { return X.UNITS[u] ? X.UNITS[u].name : u; }
   function amountOf(q, unit) { return X.tidy(q, unit === 'ea' ? 2 : 3) + (unit === 'ea' ? '' : ' ' + unitName(unit)); }
-  function sheetName(i) { return state.pages > 1 ? 'Sheet ' + (+i + 1) : 'the sheet'; }
+  function perUnit(unit) { return unit === 'ea' ? ' each' : ' per ' + unitName(unit); }
+  function sheetName(i, alone) { return state.pages > 1 ? A.sheetName(+i) : alone || 'the sheet'; }
+  function low(words) { return words.charAt(0).toLowerCase() + words.slice(1); }
+  function live(line) { return card && card.items[line.code]; }
+
+  /* Deliveries whose names look the same are the same delivery. */
+  var batchNames = {};
+  function tidyName(s) { return s.trim().replace(/\s+/g, ' '); }
+  function nameBatches() {
+    batchNames = Object.create(null);
+    doc.lines.forEach(function (l) { var n = tidyName(l.batch) || 'One delivery', k = n.toLowerCase(); if (!batchNames[k]) batchNames[k] = n; });
+  }
+  function batchOf(line) { var n = tidyName(line.batch) || 'One delivery'; return batchNames[n.toLowerCase()] || n; }
 
   /* ---- What there is to quote from -------------------------------------------- */
 
@@ -39,8 +57,8 @@
     for (var i = 0; i < state.pages; i++) {
       var s = state.sheets[i], d = doc.sheets[i];
       if (!s && !d) continue;
-      list.push({ page: i, name: 'Sheet ' + (i + 1), report: s && s.ok ? s.report : null, scale: A.scaleOf(i),
-        groups: d ? d.groups : [], walls: d ? d.walls : '', roomNames: s && s.ok ? namesByIndex(s) : undefined });
+      list.push({ page: i, name: A.sheetName(i), report: s && s.ok ? s.report : null, scale: A.scaleOf(i),
+        groups: d ? d.groups : [], walls: A.wallsOf(i), roomNames: s && s.ok ? namesByIndex(s) : undefined });
     }
     return T.sources(list);
   }
@@ -59,11 +77,15 @@
       if (src && src.how === 'hand') hand[src.sheet] = (hand[src.sheet] || []).concat(src.kind);
     });
     Object.keys(hand).forEach(function (i) {
-      var scale = A.scaleOf(+i), sheet = state.pages > 1 ? 'sheet ' + (+i + 1) : 'the drawing';
+      var scale = A.scaleOf(+i), sheet = low(sheetName(i, 'the drawing'));
       notes.push('Some quantities were traced by hand from ' + sheet + '.');
       if (scale && scale.how !== 'sheet' && !scale.check && hand[i].some(function (k) { return k !== 'count'; })) {
         notes.push('The scale of ' + sheet + ' was not checked against a second dimension.');
       }
+    });
+    /* The reader sees none of these, and a verified number should not hide them. */
+    used().forEach(function (i) {
+      if (!state.sample && state.sheets[i].info && state.sheets[i].info.marks) notes.push('There are mark-ups on ' + low(sheetName(i, 'the drawing')) + ' that were not read automatically.');
     });
     if (typed) notes.push(typed === 1 ? 'One quantity was entered by hand.' : typed + ' quantities were entered by hand.');
     return notes;
@@ -74,6 +96,7 @@
   function reprice() {
     sources = gather();
     solved = {};
+    nameBatches();
     var todo = [], lines = [], reading = !state.done;
     doc.lines.forEach(function (line, n) {
       var item = card && card.items[line.code], r;
@@ -82,13 +105,19 @@
       else if (!line.source) r = { ok: false, field: 'source', problem: line.wanted ? 'Your recipe wants \u201c' + line.wanted + '\u201d, and there is not exactly one here. Choose what it goes with.' : 'Choose which measurement it goes with.' };
       else r = T.resolve(line, sources, item);
       solved[line.id] = r;
-      if (r.ok) lines.push({ code: line.code, qty: r.qty, unit: r.unit, batch: line.batch.trim() || 'One delivery', refs: [n] });
+      if (r.ok) lines.push({ code: line.code, qty: r.qty, unit: r.unit, batch: batchOf(line), refs: [n] });
       else todo.push({ words: (item ? item.description : line.code || 'Line ' + (n + 1)) + ': ' + r.problem, line: line.id });
     });
     result = null;
     if (!doc.lines.length) todo.push({ words: 'Add the materials you want to price.' });
     unconfirmed().forEach(function (i) {
       todo.push({ words: 'Look at ' + sheetName(i) + ' and say whether the reader found every wall.', sheet: i });
+    });
+    used().forEach(function (i) {
+      var s = state.sheets[i];
+      if (state.sample || s.info || s.unseen || state.bookError || state.done && state.pictures <= i) return;
+      A.picture(i);
+      todo.push({ words: 'Still looking for mark-ups on ' + low(sheetName(i)) + '.' });
     });
     if (card && !card.tax_rate) todo.push({ words: 'Type the tax rate. Put 0 if there is none.', focus: 'card-tax' });
     if (reading && todo.length && doc.lines.length) todo.unshift({ words: 'Still reading the drawing.' });
@@ -103,21 +132,21 @@
   }
   var problems = [];
   /* Sheets whose automatic numbers are being used and nobody has looked at. */
-  function unconfirmed() {
-    if (state.sample) return [];
-    var used = [];
+  function unconfirmed() { return state.sample ? [] : used().filter(function (i) { return !A.wallsOf(i); }); }
+  function used() {
+    var pages = [];
     doc.lines.forEach(function (line) {
       var m = /^auto:(\d+):/.exec(line.source), i = m && +m[1];
-      if (m && used.indexOf(i) < 0 && state.sheets[i] && state.sheets[i].ok && !(doc.sheets[i] && doc.sheets[i].walls)) used.push(i);
+      if (m && pages.indexOf(i) < 0 && state.sheets[i] && state.sheets[i].ok) pages.push(i);
     });
-    return used;
+    return pages;
   }
 
   function refresh() {
     reprice();
     renderHead();
-    renderLines();
     renderTotals();
+    A.settle('lines', renderLines);
   }
   A.repaint = refresh;
 
@@ -164,10 +193,14 @@
   }
 
   function renderLines() {
-    var box = $('lines'), hadFocus = document.activeElement && box.contains(document.activeElement) && document.activeElement.dataset.f;
+    var box = $('lines'), at = document.activeElement, had = null;
+    if (at && box.contains(at) && at.dataset.f && at.closest('[data-line]')) {
+      had = { line: at.closest('[data-line]').dataset.line, f: at.dataset.f, words: at.value, half: at.tagName === 'INPUT' && (at.dataset.half || at.value !== at.dataset.was),
+        from: at.tagName === 'INPUT' ? at.selectionStart : null, to: at.tagName === 'INPUT' ? at.selectionEnd : null };
+    }
     box.textContent = '';
-    var seen = [];
-    doc.lines.forEach(function (l) { var b = l.batch.trim() || 'One delivery'; if (seen.indexOf(b) < 0) seen.push(b); });
+    nameBatches();
+    var seen = Object.keys(batchNames).map(function (k) { return batchNames[k]; });
     if (!doc.lines.length) box.appendChild(el('p', 'quiet', 'Nothing here yet. Add a material and say which measurement it goes with.'));
     seen.forEach(function (batch) {
       var head = el('p', 'batch');
@@ -175,16 +208,18 @@
       var priced = result && result.batches.filter(function (b) { return b.name === batch; })[0];
       head.appendChild(el('span', '', priced ? dollars(priced.sell_cents) : ''));
       box.appendChild(head);
-      doc.lines.forEach(function (line) { if ((line.batch.trim() || 'One delivery') === batch) box.appendChild(renderLine(line)); });
+      doc.lines.forEach(function (line) { if (batchOf(line) === batch) box.appendChild(renderLine(line)); });
     });
     var names = document.createElement('datalist');
     names.id = 'batch-names';
     seen.forEach(function (b) { names.appendChild(new Option(b, b)); });
     box.appendChild(names);
-    if (hadFocus) {
-      var again = box.querySelector('[data-line="' + openLine + '"] [data-f="' + hadFocus + '"]');
-      if (again) again.focus();
-    }
+    /* The cursor, and anything half typed, goes back where it was. */
+    var again = had && box.querySelector('[data-line="' + had.line + '"] [data-f="' + had.f + '"]');
+    if (!again) return;
+    if (had.half && again.tagName === 'INPUT') { again.value = had.words; again.dataset.half = '1'; }
+    again.focus({ preventScroll: true });
+    if (had.from !== null && again.tagName === 'INPUT') again.setSelectionRange(had.from, had.to);
   }
 
   function renderLine(line) {
@@ -195,9 +230,10 @@
     head.setAttribute('aria-expanded', String(open));
     head.dataset.f = 'head';
     head.appendChild(el('span', 'what', item ? item.description : line.code || 'New material'));
-    var merged = result && result.lines.filter(function (l) { return l.code === line.code && l.batch === (line.batch.trim() || 'One delivery'); })[0];
-    var shared = doc.lines.filter(function (l) { return l.code === line.code && l.batch.trim() === line.batch.trim(); }).length > 1;
-    head.appendChild(el('span', 'much', !r.ok ? 'needs an answer' : merged && !shared ? 'order ' + amountOf(merged.billable, merged.unit) : 'uses ' + amountOf(r.qty, r.unit)));
+    var merged = result && result.lines.filter(function (l) { return l.code === line.code && l.batch === batchOf(line); })[0];
+    var shared = doc.lines.filter(function (l) { return l.code === line.code && batchOf(l) === batchOf(line); }).length > 1;
+    head.appendChild(el('span', 'much', !r.ok ? 'needs an answer' : merged && !shared ? 'order ' + amountOf(merged.billable, merged.unit)
+      : 'uses ' + amountOf(r.qty, r.unit) + (merged ? ', order ' + amountOf(merged.billable, merged.unit) + ' in all' : '')));
     var side = r.ok && r.warning ? 'check this: ' + r.warning : line.note;
     if (side && !open) head.appendChild(el('span', 'aside' + (r.warning ? ' problem' : ''), side));
     head.appendChild(el('span', 'how', r.ok ? { verified: 'verified', hand: 'by hand', typed: 'typed in' }[r.how] || '' : ''));
@@ -219,19 +255,25 @@
       var i = el('input');
       i.type = 'text';
       i.autocomplete = 'off';
-      i.value = value;
+      i.value = i.dataset.was = value;
       i.placeholder = hint || '';
       i.maxLength = 200;
       i.addEventListener('change', change(set));
+      /* Text put back after a redraw is not a change to the browser. It is to us. */
+      i.addEventListener('blur', function () { if (i.dataset.half) { delete i.dataset.half; if (i.value !== i.dataset.was) i.dispatchEvent(new Event('change', { bubbles: true })); } });
       return i;
     }
 
     var pick = el('select');
     pick.appendChild(new Option('Choose a material', ''));
     if (line.code && !item) pick.appendChild(new Option(line.code + ' (not on this price list)', line.code));
-    (card ? P.list(card) : []).forEach(function (o) { pick.appendChild(new Option(o.description + ', per ' + unitName(o.unit), o.code)); });
+    (card ? P.list(card) : []).forEach(function (o) { pick.appendChild(new Option(o.description + ',' + perUnit(o.unit), o.code)); });
     pick.value = line.code;
-    pick.addEventListener('change', change(function (v) { line.code = v; }));
+    pick.addEventListener('change', change(function (v) {
+      /* What one covers was true of the old material. Remember which that was. */
+      if (line.per && !line.per.item && live(line)) { line.per.item = line.code; line.per.sold = live(line).unit; }
+      line.code = v;
+    }));
     field('Material', pick, true, 'code');
 
     var from = el('select');
@@ -239,14 +281,14 @@
     var known = false, groups = {};
     sources.forEach(function (s) {
       var g = groups[s.sheet];
-      if (!g) { g = groups[s.sheet] = document.createElement('optgroup'); g.label = 'Sheet ' + (s.sheet + 1); from.appendChild(g); }
+      if (!g) { g = groups[s.sheet] = document.createElement('optgroup'); g.label = A.sheetName(s.sheet); from.appendChild(g); }
       g.appendChild(new Option(s.label + (s.value ? ': ' + A.amount(s.kind, s.value) : ' (no amount)') + (s.how === 'hand' ? ', by hand' : ''), s.key));
       if (s.key === line.source) known = true;
     });
     from.appendChild(new Option('Type an amount\u2026', 'typed'));
     if (line.source && line.source !== 'typed' && !known) from.appendChild(new Option('A measurement that is gone', line.source));
     from.value = line.source;
-    from.addEventListener('change', change(function (v) { line.source = v; delete line.wanted; delete line.role; if (v === 'typed' && item) line.typed.unit = item.unit; }));
+    from.addEventListener('change', change(function (v) { line.source = v; delete line.wanted; delete line.role; if (v === 'typed' && live(line)) line.typed.unit = live(line).unit; }));
     field('Goes with', from, true, 'source');
 
     if (line.source === 'typed') {
@@ -271,8 +313,9 @@
     var per = line.per || { count: '', amount: '', unit: 'sqft' };
     var setPer = function (k) {
       return function (v) {
-        var next = { count: per.count, amount: per.amount, unit: per.unit };
+        var now = line.per || per, next = { count: now.count, amount: now.amount, unit: now.unit }, of = live(line);
         next[k] = v.trim();
+        if (of) { next.item = of.code; next.sold = of.unit; }
         line.per = next.count || next.amount ? next : null;
       };
     };
@@ -289,9 +332,14 @@
     use.appendChild(el('span', '', (item ? unitName(item.unit) : 'units') + ' for every'));
     use.appendChild(c2);
     use.appendChild(c3);
+    if (r.stale) {
+      var fine = el('button', 'link', 'They are right');
+      fine.addEventListener('click', function () { line.per.item = line.code; line.per.sold = live(line).unit; A.changed(); });
+      use.appendChild(fine);
+    }
     body.appendChild(use);
 
-    var b = input(line.batch, 'First delivery', function (v) { line.batch = v.trim(); });
+    var b = input(line.batch, 'First delivery', function (v) { v = tidyName(v); line.batch = batchNames[v.toLowerCase()] || v; });
     b.setAttribute('list', 'batch-names');
     b.maxLength = 80;
     field('Delivery', b, false, 'batch');
@@ -305,7 +353,7 @@
         if (shared) sum.appendChild(el('p', '', 'Together with the other lines for this material on this delivery: ' + amountOf(merged.net, merged.unit)));
         if (X.cmp(merged.waste, X.ZERO)) sum.appendChild(el('p', '', '+ ' + X.tidy(X.mul(merged.waste, X.q(100)), 2) + '% waste'));
         sum.appendChild(el('p', 'order', 'Order ' + amountOf(merged.billable, merged.unit) + (merged.rounded_up ? ', rounded up to what it is sold in' : '')));
-        sum.appendChild(el('p', '', 'at ' + dollars(merged.unit_rate_cents) + ' per ' + unitName(merged.unit) + ' = ' + dollars(merged.line_cents) + ' before markup and tax'));
+        sum.appendChild(el('p', '', 'at ' + dollars(merged.unit_rate_cents) + perUnit(merged.unit) + ' = ' + dollars(merged.line_cents) + ' before markup and tax'));
       }
     } else sum.appendChild(el('p', 'problem', r.problem || ''));
     body.appendChild(sum);
@@ -374,8 +422,9 @@
     var n = card ? Object.keys(card.items).length : 0, sample = card && P.isSample(card);
     A.text('card-name', !card ? 'No price list' : sample ? 'Sample prices' : home === 'project' ? 'Prices from the project file' : 'Your prices');
     A.text('card-note', !card ? 'Load a price list to price anything.'
+      : sample && home === 'mine' ? n + ' items, still marked as a sample. If these are your prices, press the button below.'
       : sample ? n + ' made-up items for trying things out. Load your own, or type over these.'
-      : n + ' items in ' + card.currency + ', kept on this device only.');
+      : n + ' items in ' + card.currency + (home === 'project' ? ', from the project file.' : cardLost ? '. The list is too large to keep here, so load it again next time.' : ', kept on this device only.'));
     /* Prices from elsewhere, or a sample someone has been typing over. */
     $('card-keep-row').hidden = !card || !(home === 'project' || sample && home === 'mine');
     $('card-keep').textContent = home === 'project' ? 'Keep these as my prices' : 'These are my real prices now';
@@ -385,7 +434,7 @@
       input.placeholder = f[1] === 'tax_rate' ? 'needed' : '0';
     });
     $('card-currency').value = card ? card.currency : '';
-    var odd = cardWarnings();
+    var odd = cardFault || cardWarnings();
     A.text('card-warn', odd);
     $('card-warn').hidden = !odd;
     $('card-mobilization').value = card && card.mobilization_cents > 0n ? X.money(card.mobilization_cents, true) : '';
@@ -415,7 +464,15 @@
     A.changed();
   }
   function keepCard() {
-    if (home === 'mine' && card) keep('qe-card', P.serializeCard(card));
+    if (home !== 'mine' || !card) return;
+    var words = P.serializeCard(card);
+    try { localStorage.setItem('qe-card', words); cardLost = false; } catch (err) {
+      /* An old list must never come back in place of a new one, so it goes, and
+       * that may make the room. Failing that, next time starts with the sample. */
+      drop('qe-card');
+      try { localStorage.setItem('qe-card', words); cardLost = false; } catch (again) { cardLost = true; }
+    }
+    saved();
   }
   function withCard(patch) {
     var next = {};
@@ -427,18 +484,19 @@
   FIELDS.forEach(function (f) {
     $(f[0]).addEventListener('change', function () {
       if (!card) return renderCard();
-      var words = this.value.replace(/%/g, '').trim(), v = words === '' ? (f[1] === 'tax_rate' ? null : X.ZERO) : X.parse(words, 6);
-      if (words !== '' && !v || v && X.cmp(v, X.q(f[1] === 'tax_rate' ? 100 : 200)) > 0) { A.toast('Type a percentage, like 13 or 9.975.'); renderCard(); return; }
-      var patch = {};
-      patch[f[1]] = v && X.div(v, X.q(100));
-      edited(withCard(patch));
+      var words = this.value.trim(), raw = {};
+      if (!words && f[1] === 'tax_rate') { edited(withCard({ tax_rate: null })); return; }
+      raw[f[1].replace('_rate', '')] = words || '0';
+      var got = P.withRates(card, raw);
+      if (got.error) { A.toast(got.error); renderCard(); return; }
+      edited(got.card);
     });
   });
   $('card-mobilization').addEventListener('change', function () {
     if (!card) return renderCard();
-    var words = this.value.replace(/[$,\s]/g, ''), v = words === '' ? X.ZERO : X.parse(words, 2);
-    if (!v || v[1] !== 1n && 100n % v[1] !== 0n) { A.toast('Type an amount of money, like 450 or 450.00.'); renderCard(); return; }
-    edited(withCard({ mobilization_cents: X.mul(v, X.q(100))[0] }));
+    var got = P.withRates(card, { mobilization: this.value.trim() || '0' });
+    if (got.error) { A.toast(got.error); renderCard(); return; }
+    edited(got.card);
   });
   $('card-currency').addEventListener('change', function () {
     if (!card) return renderCard();
@@ -453,16 +511,53 @@
   function loadCard(file) {
     if (file.size > 5e6) { A.toast('That file is too large to be a price list.'); return; }
     file.text().then(function (words) {
-      var got = P.parseCard(words, file.name);
+      var got = P.parseCard(words, file.name, true), was = { card: card, home: home }, kept = got.filled ? carry(got.card) : [];
+      $('item-form').hidden = true;
+      cardFault = '';
       card = got.card;
       home = 'mine';
       keepCard();
       renderCard();
       A.changed();
       tab('quote');
-      A.toast(Object.keys(card.items).length + ' prices loaded.' + (got.needs.indexOf('tax_rate') >= 0 ? ' Now type your tax rate.' : ''));
-      if (got.needs.indexOf('tax_rate') >= 0) $('card-tax').focus();
-    }).catch(function (err) { tab('quote'); trouble('That price list was not loaded.', err); });
+      var said = Object.keys(card.items).length + ' prices loaded, in ' + card.currency + '.';
+      if (got.filled && got.filled.length) said += ' There is no column for ' + got.filled.map(function (k) { return k.replace(/_dollars|_factor|_billable_qty/, '').replace('min', 'the least you can order'); }).join(', ') + ', so 0 was used.';
+      if (kept.length) said += ' Kept from before: ' + kept.join(', ') + '. Check them.';
+      else if (got.filled) said += ' A spreadsheet does not say your currency, overhead, profit or fixed charge, so set those too.';
+      if (!card.tax_rate) { said += ' Now type your tax rate.'; $('card-tax').focus(); }
+      A.toast(said, 'Undo', function () {
+        card = was.card;
+        home = was.home;
+        if (home === 'mine') keepCard(); else drop('qe-card');
+        renderCard();
+        A.changed();
+      });
+    }).catch(function (err) {
+      tab('quote');
+      cardFault = 'That price list was not loaded. ' + String((err && err.message) || err);
+      renderCard();
+      A.toast('That price list was not loaded. The reasons are under Price list.');
+      $('card-warn').scrollIntoView({ block: 'nearest' });
+    });
+  }
+  /* A spreadsheet of prices says nothing about tax, markup or currency, so those
+   * stay as they were typed. The made-up ones of the sample do not. */
+  function carry(next) {
+    if (home !== 'mine' || !card) return [];
+    var fake = P.isSample(card) ? sampleCard : null, kept = [];
+    FIELDS.forEach(function (f) {
+      var v = card[f[1]];
+      if (!v || fake && fake[f[1]] && !X.cmp(v, fake[f[1]])) return;
+      next[f[1]] = v;
+      if (f[1] === 'tax_rate' || X.cmp(v, X.ZERO)) kept.push(f[1].replace('_rate', '') + ' ' + X.tidy(X.mul(v, X.q(100)), 3) + '%');
+    });
+    if (card.mobilization_cents > 0n && !(fake && fake.mobilization_cents === card.mobilization_cents)) {
+      next.mobilization_cents = card.mobilization_cents;
+      kept.push('fixed charge ' + dollars(card.mobilization_cents));
+    }
+    if (!(fake && fake.currency === card.currency)) { if (next.currency !== card.currency) kept.push(card.currency); next.currency = card.currency; }
+    if (!fake) next.rounding = card.rounding;
+    return kept;
   }
   function trouble(title, err) {
     A.toast(title + ' ' + String((err && err.message) || err));
@@ -524,7 +619,7 @@
     f.material.value = item ? X.money(item.material_cents, true) : '';
     f.labour.value = item ? X.money(item.labour_cents, true) : '';
     f.equipment.value = item ? X.money(item.equipment_cents, true) : '';
-    f.waste.value = item ? X.tidy(X.mul(item.waste_factor, X.q(100)), 4, true) : '';
+    f.waste.value = f.waste.dataset.was = item ? X.tidy(X.mul(item.waste_factor, X.q(100)), 4, true) : '';
     f.min.value = item && X.cmp(item.min_billable_qty, X.ZERO) ? X.tidy(item.min_billable_qty, 6, true) : '';
     f.multiple.value = item ? (X.cmp(item.order_multiple, X.ZERO) ? X.tidy(item.order_multiple, 6, true) : '') : '1';
     form.scrollIntoView({ block: 'nearest' });
@@ -533,11 +628,14 @@
   $('item-form').addEventListener('submit', function (e) {
     e.preventDefault();
     var f = this.elements;
-    var money = function (v) { return v.replace(/[$,\s]/g, '') || '0'; };
+    var money = function (v) { return v.trim() || '0'; };
     var code = f.code.value.trim().toUpperCase().replace(/\s+/g, '_');
     if (code !== editingItem && card.items[code]) { A.text('item-error', 'There is already an item with that code.'); f.code.focus(); return; }
-    var got = P.checkItem({ code: code, description: f.description.value.trim(), unit: f.unit.value, material_dollars: money(f.material.value), labour_dollars: money(f.labour.value),
-      equipment_dollars: money(f.equipment.value), waste_percent: f.waste.value.trim(), min_billable_qty: f.min.value.trim() || '0', order_multiple: f.multiple.value.trim() || '0' });
+    var raw = { code: code, description: f.description.value.trim(), unit: f.unit.value, material_dollars: money(f.material.value), labour_dollars: money(f.labour.value),
+      equipment_dollars: money(f.equipment.value), min_billable_qty: f.min.value.trim() || '0', order_multiple: f.multiple.value.trim() || '0' };
+    /* Waste nobody touched is kept as it is, even where typing it would look like a slip. */
+    if (editingItem && f.waste.value === f.waste.dataset.was) raw.waste_factor = P.rawItem(card.items[editingItem]).waste_factor; else raw.waste_percent = f.waste.value.trim();
+    var got = P.checkItem(raw);
     if (got.error) {
       A.text('item-error', got.error);
       var bad = { material_dollars: 'material', labour_dollars: 'labour', equipment_dollars: 'equipment', waste_percent: 'waste', min_billable_qty: 'min', order_multiple: 'multiple' }[got.field] || got.field;
@@ -547,20 +645,23 @@
     var items = {}, put = false;
     Object.keys(card.items).forEach(function (c) { if (c === editingItem) { items[code] = got.item; put = true; } else items[c] = card.items[c]; });
     if (!put) items[code] = got.item;
-    if (editingItem && editingItem !== code) doc.lines.forEach(function (l) { if (l.code === editingItem) l.code = code; });
+    if (editingItem && editingItem !== code) doc.lines.forEach(function (l) { if (l.code === editingItem) l.code = code; if (l.per && l.per.item === editingItem) l.per.item = code; });
     edited(withCard({ items: items, order: P.list(card).map(function (i) { return i.code === editingItem ? code : i.code; }).concat(code) }));
     $('item-form').hidden = true;
     renderItems();
   });
   $('item-cancel').addEventListener('click', function () { $('item-form').hidden = true; });
   $('item-add').addEventListener('click', function () { editItem(''); });
-  $('card-items').addEventListener('click', function () { if (!card) return; $('item-form').hidden = true; renderItems(); $('items-dialog').showModal(); });
+  $('card-items').addEventListener('click', function () { if (!card) return; renderItems(); $('items-dialog').showModal(); });
   $('card-csv').addEventListener('click', function () { A.save('price-list.csv', P.cardToCsv(card), 'text/csv'); });
   $('card-json').addEventListener('click', function () { A.save('price-list.json', P.serializeCard(card), 'application/json'); });
   $('card-forget').addEventListener('click', function () {
     drop('qe-card');
     card = sampleCard;
     home = 'sample';
+    cardLost = false;
+    cardFault = '';
+    $('item-form').hidden = true;
     renderCard();
     renderItems();
     A.changed();
@@ -568,17 +669,42 @@
   });
   Array.prototype.forEach.call(document.querySelectorAll('dialog'), function (d) {
     d.querySelector('[data-close]').addEventListener('click', function () { d.close(); });
-    d.addEventListener('click', function (e) { if (e.target === d) d.close(); });
+    /* Only a press that began outside closes it, not the end of a drag. */
+    var began = null;
+    d.addEventListener('pointerdown', function (e) { began = e.target; });
+    d.addEventListener('click', function (e) { if (e.target === d && began === d) d.close(); });
   });
 
   /* ---- Recipes ------------------------------------------------------------------------ */
 
   function applyRecipe(template) {
-    var lines = T.fromTemplate(template, sources, state.current);
+    bind(false);
+    var here = {}, all = T.fromTemplate(template, sources, state.current);
+    doc.lines.forEach(function (l) { here[same(l)] = true; });
+    /* Only against what was here before: a recipe may well say a thing twice. */
+    var lines = all.filter(function (l) { return !here[same(l)]; });
     lines.forEach(function (l) { l.id = id(); });
     doc.lines = doc.lines.concat(lines);
     A.changed();
-    return lines.length;
+    return { added: lines.map(function (l) { return l.id; }), here: all.length - lines.length };
+  }
+  /* Two lines that would order the same thing for the same reason. */
+  function same(l) {
+    return JSON.stringify([l.code, tidyName(l.batch).toLowerCase(), l.source || 'wants ' + (l.wanted || ''), l.times, l.by, l.per && [l.per.count, l.per.amount, l.per.unit], l.note || '']);
+  }
+  /* Recipe lines still waiting for a measurement take it once it is there. */
+  function bind(tracedOnly) {
+    var n = 0;
+    doc.lines.forEach(function (l) {
+      if (l.source || !l.role) return;
+      var key = T.find(l.role, l.wanted, sources, state.current);
+      if (!key || tracedOnly && key.indexOf('hand:') !== 0) return;
+      l.source = key;
+      delete l.wanted;
+      delete l.role;
+      n++;
+    });
+    return n;
   }
   $('recipe-save').addEventListener('click', function () {
     if (!doc.lines.length) { A.toast('Add some materials first.'); return; }
@@ -589,9 +715,14 @@
     try { t = saved && T.parseTemplate(saved); } catch (err) { trouble('Your saved recipe could not be read.', err); return; }
     if (!t && card && P.isSample(card)) t = sampleRecipe;
     if (!t) { A.toast('No recipe yet. Fill in one drawing, then press Save as my recipe.'); return; }
-    var had = doc.lines.slice(), n = 0;
-    try { n = applyRecipe(t); } catch (err) { trouble('That recipe could not be used.', err); return; }
-    A.toast(n + ' materials added.', 'Undo', function () { doc.lines = had; A.changed(); });
+    var did = null;
+    try { did = applyRecipe(t); } catch (err) { trouble('That recipe could not be used.', err); return; }
+    var n = did.added.length;
+    if (!n) { A.toast('Nothing added: all ' + did.here + ' materials are already here.'); return; }
+    A.toast(n + (n === 1 ? ' material' : ' materials') + ' added.' + (did.here ? ' ' + did.here + ' were already here.' : ''), 'Undo', function () {
+      doc.lines = doc.lines.filter(function (l) { return did.added.indexOf(l.id) < 0; });
+      A.changed();
+    });
   });
 
   /* ---- Customer and terms --------------------------------------------------------------- */
@@ -606,8 +737,15 @@
       var k = i.dataset.detail, v = i.value.trim();
       if (k === 'validDays' && v && !/^[1-9]\d{0,2}$/.test(v)) { A.toast('Type a number of days, like 30.'); i.value = doc.details[k] || ''; return; }
       doc.details[k] = v;
-      if (k === 'company') keep('qe-company', v);
+      if (!cleared && k === 'company') keep('qe-company', v);
+      if (!cleared && k === 'contact') keep('qe-company-contact', v);
       A.changed();
+    });
+    /* Kept while it is typed, so closing the page does not lose it. */
+    i.addEventListener('input', function () {
+      if (i.dataset.detail === 'validDays') return;
+      doc.details[i.dataset.detail] = i.value.trim();
+      saveSoon();
     });
   });
 
@@ -615,16 +753,18 @@
 
   function until(date, days) {
     var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || '');
-    if (!m || !days) return '';
+    if (!m || !/^[1-9]\d{0,2}$/.test(days || '')) return '';
     var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3] + Number(days)));
-    return d.toISOString().slice(0, 10);
+    return isNaN(d) ? '' : d.toISOString().slice(0, 10);
   }
   function renderPaper() {
     var paper = $('paper'), d = doc.details, sample = P.isSample(card);
     paper.textContent = '';
     if (sample) paper.appendChild(el('p', 'paper-sample', 'Sample prices. Not a real quote.'));
     var head = el('header');
-    head.appendChild(el('h1', '', d.company || 'Quote'));
+    if (d.company) head.appendChild(el('p', 'paper-from', d.company));
+    if (d.contact) head.appendChild(el('p', 'paper-contact', d.contact));
+    head.appendChild(el('h1', '', 'Quote'));
     var facts = el('dl');
     [['Quote no.', d.number], ['Date', d.date], ['Good until', until(d.date, d.validDays)], ['Customer', d.customer], ['Project', d.project],
       ['Drawing', doc.file.name + (state.pages > 1 ? ' (' + state.pages + ' sheets)' : '')]].forEach(function (f) {
@@ -676,8 +816,15 @@
     paper.appendChild(terms);
   }
 
+  var title = document.title;
   A.hooks.print = function (on) {
+    /* A box still being typed in counts before the paper is made. */
+    var at = document.activeElement;
+    if (on && at && /^(INPUT|TEXTAREA)$/.test(at.tagName)) at.blur();
     var quote = on && state.tab === 'quote' && !!result;
+    /* Browsers offer the page's title as the name of the PDF. */
+    if (quote) document.title = ['Quote', doc.details.number, doc.details.customer, doc.details.project].filter(Boolean).join(' ').slice(0, 120);
+    else document.title = title;
     document.body.dataset.print = quote ? 'quote' : '';
     if (quote) renderPaper();
     return quote;
@@ -702,12 +849,16 @@
     result.lines.forEach(function (l) {
       rows.push([l.batch, l.code, l.description, plain(l.net), plain(X.mul(l.waste, X.q(100)), 2), plain(l.billable), unitName(l.unit), cents(l.unit_rate_cents), cents(l.line_cents)]);
     });
-    rows.push([], ['Fixed charge', cents(result.mobilization_cents)], ['Direct cost', cents(result.direct_cents)], ['Overhead', cents(result.overhead_cents)], ['Profit', cents(result.profit_cents)],
+    /* The total is rounded once, from exact amounts, so the column can be a cent out. */
+    var gap = result.lines.reduce(function (left, l) { return left - l.line_cents; }, result.direct_cents - result.mobilization_cents);
+    rows.push([], ['Fixed charge', cents(result.mobilization_cents)]);
+    if (gap !== 0n) rows.push(['Cents from rounding each line', cents(gap)]);
+    rows.push(['Direct cost', cents(result.direct_cents)], ['Overhead', cents(result.overhead_cents)], ['Profit', cents(result.profit_cents)],
       ['Before tax', cents(result.subtotal_cents)], ['Tax', cents(result.tax_cents)], ['Rounding', cents(result.rounding_cents)], ['Total ' + result.currency, cents(result.total_cents)], [],
       ['Price by delivery, markup included']);
     result.batches.forEach(function (b) { rows.push([b.name, cents(b.sell_cents)]); });
-    rows.push([], ['How each quantity was worked out']);
-    doc.lines.forEach(function (l) { rows.push([l.batch, l.code, solved[l.id].how, solved[l.id].steps.join('  '), l.note || '']); });
+    rows.push([], ['How each quantity was worked out'], ['Delivery', 'Code', 'Measurement', 'How it was got', 'Working', 'Note']);
+    doc.lines.forEach(function (l) { rows.push([batchOf(l), l.code, l.source === 'typed' ? 'Typed in' : sources.filter(function (s) { return s.key === l.source; }).map(function (s) { return (state.pages > 1 ? s.name + ': ' : '') + s.label; })[0], solved[l.id].how, solved[l.id].steps.join('  '), l.note || '']); });
     rows.push([]);
     result.notes.forEach(function (n) { rows.push(['Condition', n]); });
     A.save(A.stem().replace(/-sheet-\d+$/, '') + '-order-list.csv', '\ufeff' + rows.map(function (r) { return r.map(A.csvCell).join(','); }).join('\r\n') + '\r\n', 'text/csv');
@@ -725,78 +876,126 @@
       basis: doc.basis, card: withPrices && card ? JSON.parse(P.serializeCard(card)) : null, savedAt: new Date().toISOString() });
   }
   function touched() {
-    return doc.lines.length || Object.keys(doc.sheets).some(function (i) { return doc.sheets[i].groups.length || doc.sheets[i].scale || doc.sheets[i].walls; });
+    var d = doc.details;
+    return doc.lines.length > 0 || doc.basis !== 'material' || ['customer', 'project', 'number', 'notes'].some(function (k) { return d[k]; }) ||
+      Object.keys(doc.sheets).some(function (i) { var s = doc.sheets[i]; return s.groups.length || s.scale || s.walls || s.weight; });
   }
   var timer = 0;
+  function saveSoon() { clearTimeout(timer); timer = setTimeout(saveNow, 400); }
   function saveNow() {
     clearTimeout(timer);
     timer = 0;
-    if (state.sample || !doc.file.hash || !touched()) { saved(); return; }
-    var index = [];
-    try { index = JSON.parse(A.store('qe-work') || '[]'); } catch (err) { index = []; }
-    if (!Array.isArray(index)) index = [];
-    index = [doc.file.hash].concat(index.filter(function (h) { return typeof h === 'string' && h !== doc.file.hash; }));
-    index.splice(40).forEach(function (h) { drop('qe-work-' + h); });
+    if (state.sample || !doc.file.hash || cleared || elsewhere) { saved(); return; }
+    var key = 'qe-work-' + doc.file.hash, there = A.store(key);
+    /* Someone else, most likely another tab, has written here since. */
+    if (there !== null && there !== stored) { elsewhere = true; saved(); return; }
     broken = false;
+    if (!touched()) { drop(key); stored = null; saved(); return; }
     var body = '';
     try { body = project(home === 'project'); } catch (err) { broken = true; saved(); trouble('Your work could not be kept.', err); return; }
-    if (keep('qe-work-' + doc.file.hash, body)) keep('qe-work', JSON.stringify(index));
+    if (keep(key, body)) stored = body;
     saved();
   }
   function saved() {
-    $('saved').classList.toggle('bad', broken);
-    A.text('saved', broken ? 'This browser will not keep your work. Use Save project before you close the page.'
-      : state.sample ? 'This is the sample. Changes to it are not kept.'
-      : touched() ? 'Kept on this device as you work. Open the same PDF again to carry on.' : '');
+    var bad = (broken || elsewhere) && !state.sample;
+    $('saved').classList.toggle('bad', bad || cardLost);
+    A.text('saved', state.sample ? 'This is the sample. Changes to it are not kept.' + (cardLost ? ' Your price list is too large to keep here.' : '')
+      : cleared ? 'Not being kept, since you cleared this device. Use Save project to keep it.'
+      : elsewhere ? 'This drawing was changed in another tab, so this tab has stopped saving. Reload to get that version, or use Save project to keep this one.'
+      : broken ? 'This browser will not keep your work. Use Save project before you close the page.'
+      : (touched() ? 'Kept on this device as you work. Open the same PDF again to carry on.' : '') + (cardLost ? ' Your price list is too large to keep here: load it again next time.' : ''));
   }
   A.changed = function () {
+    sources = gather();
+    var filled = bind(true);
     refresh();
     A.renderHand();
     A.requestDraw();
-    clearTimeout(timer);
-    timer = setTimeout(saveNow, 400);
+    saveSoon();
+    if (filled) A.toast(filled === 1 ? 'A recipe line was waiting for this. It is filled in.' : filled + ' recipe lines were waiting for this. They are filled in.');
   };
+  A.hooks.leaving = function () { if (timer) saveNow(); };
   window.addEventListener('pagehide', function () { if (timer) saveNow(); });
   document.addEventListener('visibilitychange', function () { if (document.hidden && timer) saveNow(); });
+  /* Another tab has saved something. Prices are saved with every edit, so theirs
+   * are simply newer. Work on a drawing may differ here, so that is said. */
+  window.addEventListener('storage', function (e) {
+    if (e.key === 'qe-card' && home !== 'project') {
+      myCard();
+      renderCard();
+      if ($('items-dialog').open) renderItems();
+      refresh();
+    } else if (e.key === 'qe-work-' + doc.file.hash && !state.sample) {
+      if (e.newValue === null) cleared = true; else if (e.newValue !== stored) elsewhere = true;
+      saved();
+    }
+  });
 
   function put(p) {
+    /* A trace under way, or an Undo still on offer, belongs to what is replaced. */
+    A.hooks.left(true);
+    A.hush();
+    $('item-form').hidden = true;
     doc.sheets = p.sheets;
     doc.lines = p.lines;
     doc.details = p.details;
     doc.basis = p.basis;
     if (p.card) { card = P.parseCard(JSON.stringify(p.card), 'project.json').card; home = 'project'; }
+    A.reread();
+  }
+  function core(p) { return JSON.stringify([p.sheets, p.lines, p.details, p.basis]); }
+  /* Opening a project over work on the same drawing: the work steps aside. */
+  function instead(p, before) {
+    var was = null, prices = { card: card, home: home };
+    try { was = before && T.parseProject(before); } catch (err) { was = null; }
+    var differs = was && core(was) !== core(p);
+    put(p);
+    if (!differs) { A.toast('Project opened.'); return; }
+    keep('qe-work-before', before);
+    A.toast('Project opened. It replaced the work you had on this drawing.', 'Undo', function () {
+      put(was);
+      card = prices.card;
+      home = prices.home;
+      renderCard();
+      renderDetails();
+      A.changed();
+    });
   }
   function myCard() {
     var mineToo = A.store('qe-card');
     card = sampleCard;
     home = 'sample';
     if (!mineToo) return;
-    try { card = P.parseCard(mineToo, 'price-list.json').card; home = 'mine'; } catch (err) { trouble('Your saved prices could not be read.', err); }
+    try { card = P.parseCard(mineToo, 'price-list.json').card; home = 'mine'; } catch (err) {
+      keep('qe-card-kept', mineToo);   // a later version may be able to read it
+      trouble('Your saved prices could not be read.', err);
+    }
   }
 
   A.hooks.opened = function (file) {
-    if (timer) saveNow();
     if (home === 'project') myCard();
+    A.hush();
+    cleared = elsewhere = broken = false;
+    stored = null;
     doc.file = { name: file.name, hash: file.hash, pages: 0 };
     doc.sheets = {};
     doc.lines = [];
     doc.basis = 'material';
-    doc.details = { company: A.store('qe-company') || '', date: today(), validDays: '30' };
+    doc.details = { company: A.store('qe-company') || '', contact: A.store('qe-company-contact') || '', date: today(), validDays: '30' };
     openLine = '';
     wantSample = file.sample;
-    var note = '';
+    var kept = file.sample ? null : A.store('qe-work-' + file.hash);
+    stored = kept;
     if (waiting && waiting.file.hash === file.hash) {
-      put(waiting);
+      instead(waiting, kept);
       waiting = null;
-      note = 'Project opened.';
-      timer = setTimeout(saveNow, 400);
-    } else if (!file.sample) {
-      var kept = A.store('qe-work-' + file.hash);
-      if (kept) {
-        try { put(T.parseProject(kept)); note = 'Welcome back. Your work on this drawing is here.'; } catch (err) { trouble('Your earlier work on this drawing could not be read.', err); }
+      saveSoon();
+    } else if (kept) {
+      try { put(T.parseProject(kept)); A.toast('Welcome back. Your work on this drawing is here.'); } catch (err) {
+        keep('qe-work-kept-' + file.hash, kept);   // a later version may be able to read it
+        trouble('Your earlier work on this drawing could not be read. It has been set aside.', err);
       }
     }
-    if (note) A.toast(note);
     renderWaiting(!file.sample);
     renderCard();
     renderDetails();
@@ -812,7 +1011,11 @@
   }
   $('waiting-drop').addEventListener('click', function () { waiting = null; renderWaiting(); });
 
-  A.hooks.sheet = function () {
+  A.hooks.sheet = function (page) {
+    /* A sheet that proves its own scale has no use for one set by hand, and an
+     * old wrong one must not come back later. */
+    var s = state.sheets[page], d = doc.sheets[page];
+    if (s && s.ok && d && d.scale) d.scale = null;
     if (wantSample && !doc.lines.length && sampleRecipe && P.isSample(card) && state.sheets[0]) {
       wantSample = false;
       sources = gather();
@@ -828,14 +1031,21 @@
     var body = '';
     try { body = project(true); } catch (err) { trouble('The project was not saved.', err); return; }
     A.save(A.stem().replace(/-sheet-\d+$/, '') + '.qproject.json', body, 'application/json');
-    A.toast('Saved with your prices in it. Send it only to people who may see them.');
+    A.toast('Saved. It holds your prices, markup, customer details and traces, so send it only to people who may see them.');
   });
   function openProject(file) {
     if (file.size > 2e7) { A.toast('That file is too large to be a project.'); return; }
     return file.text().then(function (words) {
       var p = T.parseProject(words);
       if (p.card) P.parseCard(JSON.stringify(p.card), 'project.json');
-      if (p.file.hash === doc.file.hash) { put(p); renderCard(); renderDetails(); A.changed(); A.toast('Project opened.'); return; }
+      if (p.file.hash === doc.file.hash) {
+        cleared = false;
+        instead(p, touched() ? project(home === 'project') : '');
+        renderCard();
+        renderDetails();
+        A.changed();
+        return;
+      }
       waiting = p;
       tab('measure');
       renderWaiting();
@@ -862,9 +1072,13 @@
     timer = 0;
     card = sampleCard;
     home = 'sample';
+    cleared = true;
+    cardLost = false;
+    cardFault = '';
     renderCard();
     refresh();
-    A.text('saved', 'Everything kept here is gone. What is on screen stays until you close the page.');
+    saved();
+    A.toast('Everything kept here is gone. What is on screen stays until you close the page.');
   });
 
   /* ---- Tabs ---------------------------------------------------------------------------------- */

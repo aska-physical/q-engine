@@ -55,6 +55,7 @@
           <button type="submit" class="primary">Use it</button>
         </form>
         <div class="tool-buttons">
+          <button type="button" class="chip" id="tool-snap" aria-pressed="true" title="Corners jump to the nearest line end. Turn off to click exactly where you point.">Snap</button>
           <button type="button" class="ghost" id="tool-undo">Undo</button>
           <button type="button" class="primary" id="tool-done">Finish</button>
           <button type="button" class="ghost" id="tool-cancel">Cancel</button>
@@ -305,6 +306,7 @@
             <summary>Customer and terms</summary>
             <div class="fields" id="details-fields">
               <label class="field wide">Your company<input data-detail="company" type="text" autocomplete="organization" maxlength="200"></label>
+              <label class="field wide">Your address, phone, licence<textarea data-detail="contact" rows="2" maxlength="600" autocomplete="off"></textarea></label>
               <label class="field wide">Customer<input data-detail="customer" type="text" autocomplete="off" maxlength="200"></label>
               <label class="field wide">Project<input data-detail="project" type="text" autocomplete="off" maxlength="200"></label>
               <label class="field">Quote no.<input data-detail="number" type="text" autocomplete="off" maxlength="60"></label>
@@ -331,6 +333,7 @@
           <button type="button" class="ghost" id="report-open">Report a problem</button>
           <button type="button" class="link" id="clear-all">Clear everything saved here</button>
         </p>
+        <p class="quiet">A project file holds your traces, prices, markup and customer details. It does not hold the drawing.</p>
         <p class="quiet" id="saved"></p>
         <p class="quiet">A number marked verified was proven from the drawing itself. A number marked by hand is only as good as the clicks and the scale. Confirm quantities before you order.</p>
         <p class="quiet" id="version"></p>

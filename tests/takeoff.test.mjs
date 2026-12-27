@@ -306,14 +306,14 @@ test('nothing automatic comes from a sheet that was not accepted', () => {
   const group = { id: 'g1', name: 'Slab', kind: 'area', shapes: [box(0, 0, 180, 180)] };
   const sheet = { page: 2, name: 'Sheet 3', report: report('drawing-set.pdf', 2), scale: quarter, groups: [group] };
   const got = T.sources([sheet]);
-  assert.deepEqual(got.map((x) => [x.key, x.how, s(x.value)]), [['hand:2:g1', 'hand', '14400']]);
+  assert.deepEqual(got.map((x) => [x.key, x.how, s(x.value)]), [['hand:2:g1', 'hand', '14400'], ['hand:2:g1:edge', 'hand', '480']]);
   assert.match(got[0].note, /not checked/);
-  assert.equal(T.sources([{ ...sheet, report: { ...cottage(), status: 'ABSTAIN_NEEDS_REVIEW' } }]).length, 1);
+  assert.equal(T.sources([{ ...sheet, report: { ...cottage(), status: 'ABSTAIN_NEEDS_REVIEW' } }]).length, 2);
   /* A saved file cannot claim a proven scale for it either. */
   assert.match(T.sources([{ ...sheet, scale: { ...quarter, how: 'sheet' } }])[0].problem, /Set the scale/);
   assert.match(T.sources([{ ...sheet, scale: null }])[0].problem, /Set the scale/);
   /* On an accepted sheet the proven scale wins. */
-  const both = T.sources([{ page: 0, name: 'A', report: cottage(), scale: T.printedScale('1:500'), groups: [group] }]).pop();
+  const both = T.sources([{ page: 0, name: 'A', report: cottage(), scale: T.printedScale('1:500'), groups: [group] }]).filter((x) => x.key === 'hand:0:g1')[0];
   assert.ok(Math.abs(Number(both.value[0]) - 14400) < 2);
 });
 
@@ -570,7 +570,7 @@ test('a sheet someone says has a missed wall offers no automatic amounts', () =>
   const all = T.sources([sheet]), auto = all.filter((o) => o.key.startsWith('auto:')), hand = all.filter((o) => o.how === 'hand');
   assert.ok(auto.length > 10);
   assert.ok(auto.every((o) => o.value === null && /missed a wall/.test(o.problem)));
-  assert.equal(hand.length, 1);
+  assert.equal(hand.length, 2);
   assert.ok(hand[0].value, 'what was traced by hand still counts');
   const line = { ...T.newLine(), code: 'A', source: 'auto:0:floor_area' };
   assert.match(T.resolve(line, all, { code: 'A', unit: 'sqft' }).problem, /missed a wall/);
@@ -591,4 +591,55 @@ test('a recipe line that found nothing still knows what it wants when saved agai
   assert.equal(lost[0].source, '');
   const kept = T.parseProject(T.serializeProject({ file: {}, sheets: {}, lines: lost, details: {}, basis: 'material' })).lines;
   assert.equal(T.fromTemplate(T.toTemplate(kept, []), all, 0)[0].source, 'hand:0:g');
+});
+
+test('one trace of a room gives its floor and its walls', () => {
+  const at = (shapes, scale = quarter) => T.sources([{ page: 0, name: 'Sheet 1', report: null, scale, groups: [{ id: 'g', name: 'Kitchen', kind: 'area', shapes }] }]).pop();
+  // 180 points at 1/4" = 1' is 10 ft.
+  assert.deepEqual([s(at([box(0, 0, 180, 180)]).value), at([box(0, 0, 180, 180)]).kind, at([box(0, 0, 180, 180)]).label], ['480', 'length', 'Kitchen, around the edge']);
+  assert.equal(s(at([box(0, 0, 180, 180), box(300, 0, 180, 180)]).value), '960', 'two rooms apart add up');
+  assert.equal(s(at([box(0, 0, 180, 180), { ...box(20, 20, 30, 30), minus: true }]).value), '480', 'a cut-out is not a wall');
+  assert.match(at([box(0, 0, 180, 180), box(180, 0, 180, 180)]).problem, /share a side/);
+  assert.match(at([box(0, 0, 180, 180)], null).problem, /Set the scale/);
+  // A recipe finds it by name, and stands a traced room in for a read one.
+  const all = T.sources([{ page: 0, name: 'Sheet 1', report: null, scale: quarter, groups: [{ id: 'g', name: 'Kitchen', kind: 'area', shapes: [box(0, 0, 180, 180)] }] }]);
+  const again = T.fromTemplate(T.parseTemplate(JSON.stringify(T.toTemplate([{ ...T.newLine(), code: 'BASE', source: 'hand:0:g:edge' }], all))), all, 0);
+  assert.equal(again[0].source, 'hand:0:g:edge');
+  assert.equal(T.find({ how: 'auto', kind: 'room_perimeter', name: 'KITCHEN' }, '', all, 0), 'hand:0:g:edge');
+  assert.equal(T.find({ how: 'auto', kind: 'room_area', name: 'Kitchen' }, '', all, 0), 'hand:0:g');
+  const kept = T.serializeProject({ file: {}, sheets: {}, lines: again, details: {}, basis: 'material' });
+  assert.equal(T.parseProject(kept).lines[0].source, 'hand:0:g:edge');
+});
+
+test('what one covers belongs to the material it was written for', () => {
+  const all = T.sources([{ page: 0, name: 'Sheet 1', report: null, scale: quarter, groups: [area(box(0, 0, 180, 180))] }]);
+  const per = { count: '1', amount: '32', unit: 'sqft', item: 'BOARD', sold: 'ea' };
+  const line = { ...T.newLine(), code: 'BOARD', source: 'hand:0:g', per };
+  assert.ok(T.resolve(line, all, { code: 'BOARD', unit: 'ea' }).ok);
+  const other = T.resolve(line, all, { code: 'POLY', unit: 'ea' }), unit = T.resolve(line, all, { code: 'BOARD', unit: 'sqft' });
+  assert.deepEqual([other.ok, other.field, other.stale], [false, 'per', true]);
+  assert.match(other.problem, /another material/);
+  assert.match(unit.problem, /sold by the piece\. It is now sold by the sq ft/);
+  // Work and recipes from before this was kept still open.
+  assert.ok(T.resolve({ ...line, per: { count: '1', amount: '32', unit: 'sqft' } }, all, { code: 'POLY', unit: 'ea' }).ok);
+  const p = { file: {}, sheets: {}, lines: [line], details: {}, basis: 'material' };
+  assert.deepEqual(T.parseProject(T.serializeProject(p)).lines[0].per, per);
+  assert.throws(() => T.parseProject(T.serializeProject(p).replace('"sold":"ea"', '"sold":"box"')), /unit/);
+});
+
+test('a slip of the unit does not make a scale', () => {
+  assert.equal(T.measuredScale([0, 0], [500, 0], X.parseLength('16.31 mm'), true), null, 'bigger than life');
+  assert.equal(T.measuredScale([0, 0], [40, 0], X.parseLength('900000 m'), true), null);
+  const m = T.measuredScale([0, 0], [500, 0], X.parseLength('16.31 m'), true);
+  assert.equal(m.label, 'set from a 16.31 m dimension');
+  assert.match(T.checkScale(m, [0, 0], [0, 250], X.parseLength('8155 mm'), true).check.label, /says 8\.155 m and this scale gives 8\.155 m/);
+});
+
+test('the reading a person looked at is kept with the answer', () => {
+  const proof = 'ab'.repeat(32), sheet = { scale: null, groups: [], name: '', walls: 'all', proof, weight: 0.3 };
+  const text = T.serializeProject({ file: {}, sheets: { 0: sheet }, lines: [], details: { contact: '1 Main St' }, basis: 'material' });
+  const back = T.parseProject(text);
+  assert.deepEqual([back.sheets[0].proof, back.sheets[0].weight, back.details.contact], [proof, 0.3, '1 Main St']);
+  assert.throws(() => T.parseProject(text.replace('"weight":0.3', '"weight":99')), /thickness/);
+  assert.throws(() => T.parseProject(text.replace(proof, 'zz')), /damaged/);
 });

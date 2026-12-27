@@ -15,9 +15,11 @@
   var doc = A.doc = { file: { name: '', hash: '', pages: 0 }, sheets: {}, lines: [], details: {}, basis: 'material' };
   A.changed = function () { /* quote.js saves and reprices */ };
 
-  var tool = null;   // {kind, pts, group, minus, at, snap}
+  var tool = null;   // {kind, pts, group, minus, at, snap, page, job}
   var editing = false;  // the scale form is open
-  var SNAP = 9;      // how close, in screen pixels, counts as "on" a line end
+  var SNAP = 7;      // how close, in screen pixels, counts as "on" a line end
+  var snaps = true;  // corners jump to line ends
+  var touch = false; // the last pointer on the drawing was a finger
   var INKS = ['#c2571f', '#7a3fb0', '#1d7a55', '#b0296b', '#8a6a00', '#0d6eb4'];
 
   function page() { return state.current; }
@@ -34,7 +36,8 @@
   }
   A.scaleOf = scaleOf;
 
-  function id() { return 'g' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36); }
+  var made = 0;
+  function id() { return 'g' + Date.now().toString(36) + (made++).toString(36) + Math.floor(Math.random() * 1296).toString(36); }
 
   /* ---- Units ---------------------------------------------------------------- */
 
@@ -50,19 +53,21 @@
   function start(kind, group, minus) {
     var s = A.sheet();
     if (!s) return;
-    if ((kind === 'length' || kind === 'area') && !scaleOf(page())) {
+    var scale = scaleOf(page()), failed = scale && scale.check && !scale.check.ok;
+    if ((kind === 'length' || kind === 'area') && (!scale || failed)) {
       editing = true;
       render();
       $('scale-box').scrollIntoView({ block: 'nearest' });
-      A.toast('Set the scale first. Then lengths and areas mean something.');
+      A.toast(failed ? 'The scale failed its check. Set it again first, or nothing you trace will count.' : 'Set the scale first. Then lengths and areas mean something.');
       return;
     }
-    tool = { kind: kind, pts: [], group: group || null, minus: !!minus, at: null, snap: null, page: page() };
+    drop();
+    tool = { kind: kind, pts: [], group: group || null, minus: !!minus, at: null, snap: null, page: page(), job: state.job };
     if (kind !== 'count' && kind !== 'scale' && kind !== 'check') hold();
     canvas.classList.add('tracing');
     toolbar();
     canvas.focus({ preventScroll: true });
-    if (window.innerWidth <= 860) $('viewer').scrollIntoView({ block: 'start' });
+    if (window.innerWidth <= 860) window.scrollTo(0, 0);   // the drawing sits right under the header
     A.requestDraw();
   }
   /* Line ends and crossings are found once per sheet, on the first tool. */
@@ -71,8 +76,29 @@
     if (s && s.snapper === undefined) s.snapper = s.strokes && s.strokes.length ? T.makeSnapper(s.strokes) : null;
     return s && s.snapper;
   }
+  /* Corners take minutes to click and one slip to lose. */
+  function drop() {
+    var was = tool;
+    tool = null;
+    if (!was || was.job !== state.job || was.pts.length < 2 || was.kind === 'scale' || was.kind === 'check') return;
+    A.toast('Trace dropped.', 'Undo', function () {
+      if (was.job !== state.job || !state.sheets[was.page]) return;
+      if (tool) { tool = null; }
+      A.show(was.page);
+      tool = was;
+      tool.at = tool.snap = null;
+      canvas.classList.add('tracing');
+      render();
+      toolbar();
+      canvas.focus({ preventScroll: true });
+      A.requestDraw();
+    });
+  }
+  function cancel() { drop(); stop(); }
   function stop() {
     tool = null;
+    /* Hiding the box the cursor is in would send it to the top of the page. */
+    if ($('toolbar').contains(document.activeElement)) canvas.focus({ preventScroll: true });
     canvas.classList.remove('tracing');
     $('toolbar').hidden = true;
     $('tool-form').hidden = true;
@@ -84,8 +110,8 @@
     length: ['Click along the line, corner by corner.', 'Finish when you reach the end.'],
     area: ['Click each corner, going around the edge.', 'Finish, or click the first corner again, to close it.'],
     count: ['Click each one.', 'Finish when you have them all.'],
-    scale: ['Click one end of a dimension you can read.', 'Now click the other end.'],
-    check: ['Pick a different dimension, best one running the other way. Click one end.', 'Now click the other end.']
+    scale: ['Zoom in and click one end of a dimension you can read.', 'Drag the sheet if you need to, then click the other end.'],
+    check: ['Pick a different dimension, best one running the other way. Zoom in and click one end.', 'Now click the other end.']
   };
 
   function toolbar() {
@@ -97,7 +123,9 @@
     var hint = asking ? '' : HINTS[tool.kind][n && (two || n > 1 || tool.kind === 'length') ? 1 : 0];
     if (tool.minus && !n) hint = 'Click each corner of the part to leave out.';
     var scale = scaleOf(page());
-    if (!asking && n && tool.kind !== 'count') hint += ' Hold Shift for a straight line.';
+    if (tool.kind === 'count' && n) hint = n + ' marked. ' + hint;
+    if (!asking && !n && two) hint += touch ? ' Pinch to zoom.' : ' Scroll to zoom.';
+    if (!asking && n && tool.kind !== 'count' && !touch) hint += ' Hold Shift for a straight line.';
     if (!asking && scale && !two && tool.kind !== 'count' && !n) {
       /* What one pixel is worth: the honest limit on a click. */
       var px = scale.inchesPerPoint / state.view.k;
@@ -108,6 +136,9 @@
     $('tool-done').hidden = two;
     $('tool-done').disabled = n < (tool.kind === 'area' ? 3 : tool.kind === 'length' ? 2 : 1);
     $('tool-undo').disabled = !n;
+    $('tool-snap').hidden = tool.kind === 'count' || asking;
+    $('tool-snap').setAttribute('aria-pressed', String(snaps));
+    $('tool-length').placeholder = A.units() === 'metric' ? '3800 mm or 3.8 m' : '12\'-6" or 3800 mm';
     if (asking && document.activeElement !== $('tool-length')) { $('tool-length').value = ''; $('tool-length').focus(); }
   }
 
@@ -116,44 +147,57 @@
     var s = A.sheet(), m = A.matrix(s), p = A.toPage(m, at[0], at[1]);
     tool.snap = null;
     if (tool.kind !== 'count') {
-      var snapper = hold();
+      var snapper = snaps && hold();
       var hit = snapper && snapper.near(p[0], p[1], SNAP / state.view.k);
+      if (e && e.shiftKey && tool.pts.length) {
+        /* Straight comes first. A line end nearby only says how far to go. */
+        var from = tool.pts[tool.pts.length - 1], to = T.ortho(from, p), dx = to[0] - from[0], dy = to[1] - from[1], len = dx * dx + dy * dy;
+        if (!hit || !len) return to;
+        var t = ((hit[0] - from[0]) * dx + (hit[1] - from[1]) * dy) / len;
+        tool.snap = [from[0] + t * dx, from[1] + t * dy];
+        return tool.snap;
+      }
       if (hit) { tool.snap = [hit[0], hit[1]]; return tool.snap; }
-      if (e && e.shiftKey && tool.pts.length) return T.ortho(tool.pts[tool.pts.length - 1], p);
     }
     return p;
   }
 
-  function add(p) {
-    var last = tool.pts[tool.pts.length - 1];
-    if (last && Math.hypot(last[0] - p[0], last[1] - p[1]) * state.view.k < 2 && tool.kind !== 'count') return;
+  /* A double click is one mark, however the hand shook. */
+  function add(p, at) {
+    var last = tool.pts[tool.pts.length - 1], now = Date.now();
+    var twice = tool.last && now - tool.last.when < 450 && Math.hypot(tool.last.at[0] - at[0], tool.last.at[1] - at[1]) < 4.5;
+    tool.twice = !!last && (twice || tool.kind !== 'count' && Math.hypot(last[0] - p[0], last[1] - p[1]) * state.view.k < 2);
+    tool.last = { when: now, at: at };
+    if (tool.twice) return;
     tool.pts.push([p[0], p[1]]);
     toolbar();
     A.requestDraw();
   }
 
   A.hooks.click = function (at, e) {
-    if (!tool) return false;
+    if (!tool || !A.sheet()) return false;
+    touch = e.pointerType === 'touch';
     var two = tool.kind === 'scale' || tool.kind === 'check';
     if (two && tool.pts.length >= 2) return true;
     if (tool.kind === 'area' && tool.pts.length > 2) {
       var m = A.matrix(A.sheet()), first = A.toScreen(m, tool.pts[0][0], tool.pts[0][1]);
       if (Math.hypot(first[0] - at[0], first[1] - at[1]) < 11) { finish(); return true; }
     }
-    add(land(at, e));
+    add(land(at, e), at);
     return true;
   };
   A.hooks.move = function (at, e) {
-    if (!tool) return false;
+    if (!tool || !A.sheet()) return false;
     if (e.pointerType === 'mouse') { tool.at = land(at, e); A.requestDraw(); }
     return true;
   };
   A.hooks.busy = function () { return !!tool; };
-  A.hooks.left = function () { editing = false; if (tool) stop(); };
+  /* Another sheet, or `gone`: another drawing, where these corners mean nothing. */
+  A.hooks.left = function (gone) { editing = false; if (!tool) return; if (!gone) drop(); stop(); };
   A.hooks.key = function (e) {
     if (!tool) return false;
     if (e.key === 'Enter') finish();
-    else if (e.key === 'Escape') stop();
+    else if (e.key === 'Escape') cancel();
     else if (e.key === 'Backspace' || e.key === 'Delete' || (e.key === 'z' && (e.ctrlKey || e.metaKey))) undo();
     else return false;
     return true;
@@ -161,15 +205,22 @@
   function undo() {
     if (!tool) return;
     tool.pts.pop();
+    tool.last = null;
     toolbar();
+    canvas.focus({ preventScroll: true });   // so that Enter finishes, and does not press Undo again
     A.requestDraw();
   }
-  canvas.addEventListener('dblclick', function (e) { if (tool) { e.preventDefault(); finish(); } });
+  canvas.addEventListener('dblclick', function (e) {
+    if (!tool) return;
+    e.preventDefault();
+    if (!touch && tool.twice && (tool.kind === 'length' || tool.kind === 'area')) finish();
+  });
+  $('viewer').addEventListener('keydown', function (e) { if (tool && e.key === 'Escape' && e.target !== canvas) { e.preventDefault(); cancel(); } });
   canvas.addEventListener('pointerleave', function () { if (tool) { tool.at = tool.snap = null; A.requestDraw(); } });
 
   function finish() {
     if (!tool || $('tool-done').hidden || $('tool-done').disabled) return;
-    var kind = tool.kind, sheet = mine(page()), group = tool.group;
+    var kind = tool.kind, sheet = mine(page()), group = sheet.groups.indexOf(tool.group) >= 0 ? tool.group : null, more = !!group;
     var shape = { pts: tool.pts, minus: tool.minus };
     var problem = T.measureShape(kind, shape, scaleOf(page())).problem;
     if (problem) { A.toast(problem); return; }
@@ -179,37 +230,63 @@
       sheet.groups.push(group);
     }
     group.shapes.push(shape);
-    var made = group === tool.group ? '' : group.id;
+    var called = more ? '' : group.id;
     stop();
-    fresh = made;
+    fresh = called;
     A.changed();
   }
   var fresh = '';
 
   $('tool-done').addEventListener('click', finish);
   $('tool-undo').addEventListener('click', undo);
-  $('tool-cancel').addEventListener('click', stop);
+  $('tool-cancel').addEventListener('click', cancel);
+  $('tool-snap').addEventListener('click', function () { snaps = !snaps; toolbar(); canvas.focus({ preventScroll: true }); });
 
   $('tool-form').addEventListener('submit', function (e) {
     e.preventDefault();
     if (!tool || tool.pts.length !== 2) return;
-    var length = X.parseLength($('tool-length').value, A.units() === 'metric' ? 'mm' : undefined);
-    if (!length || X.cmp(length, X.ZERO) <= 0) { A.toast('Type a length with its unit, like 12\'-6" or 3800 mm.'); return; }
+    var words = $('tool-length').value.trim(), length = X.parseLength(words), metric = /(m|met(er|re)s?)$/i.test(words);
+    if (!length || X.cmp(length, X.ZERO) <= 0) {
+      /* A bare number is never given a unit: ten or a thousand times out, the
+       * check would still agree. */
+      A.toast(/^\d+(\.\d+)?$/.test(words) ? 'Add the unit: ' + (A.units() === 'metric' ? words + ' mm, ' + words + ' cm or ' + words + ' m.' : words + '\' or ' + words + '". Metric works too, like 3800 mm.')
+        : /\d,\d/.test(words) ? 'Write it without the comma, like 3800 mm or 3.8 m.' : 'Type a length with its unit, like 12\'-6" or 3800 mm.');
+      return;
+    }
     var sheet = mine(page()), a = tool.pts[0], b = tool.pts[1];
     if (tool.kind === 'scale') {
-      var made = T.measuredScale(a, b, length);
-      if (!made) { A.toast('Those two clicks are too close together. Pick a longer dimension.'); return; }
-      sheet.scale = made;
-      editing = false;
+      var fresher = T.measuredScale(a, b, length, metric);
+      if (!fresher) {
+        A.toast(Math.hypot(a[0] - b[0], a[1] - b[1]) < T.MIN_LINE ? 'Those two clicks are too close together. Pick a longer dimension.'
+          : 'No drawing is made at that scale. Check the unit of ' + words + '.');
+        return;
+      }
       stop();
+      if (!setScale(sheet, fresher)) return;
       A.toast('Scale set. Now check it against a second dimension.');
     } else {
-      sheet.scale = T.checkScale(sheet.scale, a, b, length);
+      sheet.scale = T.checkScale(sheet.scale, a, b, length, metric);
       stop();
       A.toast(sheet.scale.check.ok ? 'The two dimensions agree.' : 'The two dimensions do not agree. Look at the scale box.');
     }
     A.changed();
   });
+
+  /* Every length and area on the sheet follows its scale. That is what you want
+   * when the scale was wrong, and not when the new one is for another detail. */
+  function setScale(sheet, next) {
+    var moved = [];
+    sheet.groups.forEach(function (g) {
+      if (g.kind === 'count') return;
+      var was = T.measure(g, sheet.scale).value, now = T.measure(g, next).value;
+      if (was && now && Math.abs(Number(now[0]) / Number(now[1]) / (Number(was[0]) / Number(was[1])) - 1) > 0.0005) moved.push(g.name + ': ' + show(g.kind, was) + ' becomes ' + show(g.kind, now));
+    });
+    if (moved.length && !window.confirm('This changes what you have already traced on this sheet:\n\n' + moved.slice(0, 8).join('\n') + (moved.length > 8 ? '\nand ' + (moved.length - 8) + ' more' : '') +
+      '\n\nOK if the old scale was wrong.\nCancel if this scale is for another drawing on the same sheet. A sheet holds one scale, so type those amounts on the Quote tab.')) return false;
+    sheet.scale = next;
+    editing = false;
+    return true;
+  }
 
   /* ---- Drawing over the sheet ------------------------------------------------ */
 
@@ -249,7 +326,8 @@
   A.hooks.overlay = function (ctx, s, m, C) {
     var sheet = doc.sheets[page()], base = ctx.globalAlpha;
     (sheet ? sheet.groups : []).forEach(function (g, i) {
-      var ink = INKS[i % INKS.length], best = null, bestLen = -1;
+      /* While tracing, finished work stays out of the way of the drawing. */
+      var ink = INKS[i % INKS.length], best = null, bestLen = -1, quiet = tool && tool.group !== g;
       g.shapes.forEach(function (shape) {
         ctx.strokeStyle = ink;
         ctx.lineWidth = 2.4;
@@ -261,7 +339,7 @@
           if (g.kind === 'area') {
             ctx.fillStyle = shape.minus ? C.sheet : ink;
             ctx.globalAlpha = base * (shape.minus ? 0.55 : 0.16);
-            ctx.fill();
+            if (!quiet) ctx.fill();
             ctx.globalAlpha = base;
             if (shape.minus) ctx.setLineDash([6, 4]);
           }
@@ -279,7 +357,7 @@
             : [(q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2 - 15];
         }
       });
-      if (best && bestLen > 40) {
+      if (best && bestLen > 40 && !quiet) {
         var r = T.measure(g, scaleOf(page()));
         tag(ctx, C, best[0], best[1], g.name + (r.value ? '  ' + show(g.kind, r.value) : ''), ink);
       }
@@ -388,14 +466,23 @@
     var seen = T.findScales(s.info.text || []).filter(function (f) { return f.scale; });
     if (seen.length > 1) {
       return 'This sheet has drawings at different scales (' + seen.slice(0, 3).map(function (f) { return f.label; }).join(', ') + (seen.length > 3 ? ' and more' : '') +
-        '). Use the one written under the drawing you are tracing, and trace only that drawing with it.';
+        '). A sheet holds one scale here: use the one written under the drawing you trace, and type amounts from the others on the Quote tab.';
     }
     return '';
   }
 
+  /* The answer is about one reading of the sheet. A different one asks again. */
+  function wallsOf(i) {
+    var d = doc.sheets[i], s = state.sheets[i];
+    return d && d.walls && s && s.ok && d.proof === s.report.certificate_sha256 ? d.walls : '';
+  }
+  A.wallsOf = A.hooks.walls = wallsOf;
+  A.hooks.chose = function (i, weight) { mine(i).weight = weight === 0.62 ? null : weight; A.changed(); };
+  A.hooks.weight = function (i) { return doc.sheets[i] ? doc.sheets[i].weight || null : null; };
+
   /* The reader cannot know what it did not see. A person can. */
   function renderWalls(s) {
-    var said = doc.sheets[page()] ? doc.sheets[page()].walls || '' : '';
+    var said = wallsOf(page());
     $('walls-check').hidden = !s.ok || state.sample;
     $('walls-check').classList.toggle('warn', !said);
     $('walls-yes').setAttribute('aria-pressed', String(said === 'all'));
@@ -412,8 +499,10 @@
     }
   }
   function sayWalls(answer) {
-    var sheet = mine(page());
-    sheet.walls = sheet.walls === answer ? '' : answer;
+    var sheet = mine(page()), s = A.sheet();
+    if (!s || !s.ok) return;
+    sheet.walls = wallsOf(page()) === answer ? '' : answer;
+    sheet.proof = sheet.walls ? s.report.certificate_sha256 : '';
     if (answer === 'all' && !state.layers.walls) $('layer-walls').click();
     A.render();
     A.changed();
@@ -424,7 +513,7 @@
   function renderGroups() {
     var list = $('groups'), sheet = doc.sheets[page()], focus = null;
     /* A sheet arriving in the background must not eat a name being typed. */
-    var typing = !fresh && document.activeElement && list.contains(document.activeElement) && document.activeElement.dataset.id;
+    var typing = !fresh && document.activeElement && document.activeElement.tagName === 'INPUT' && list.contains(document.activeElement) && document.activeElement.dataset.id;
     var half = typing ? { id: typing, words: document.activeElement.value, at: document.activeElement.selectionStart } : null;
     list.textContent = '';
     (sheet ? sheet.groups : []).forEach(function (g, i) {
@@ -436,6 +525,7 @@
       name.dataset.id = g.id;
       name.setAttribute('aria-label', 'Name of this measurement');
       name.addEventListener('change', function () { g.name = name.value.trim() || g.name; name.value = g.name; A.changed(); A.requestDraw(); });
+      name.addEventListener('blur', function () { if (name.dataset.half) { delete name.dataset.half; if (name.value.trim() && name.value.trim() !== g.name) name.dispatchEvent(new Event('change')); } });
       name.addEventListener('keydown', function (e) { if (e.key === 'Enter') name.blur(); });
       li.appendChild(key);
       li.appendChild(name);
@@ -464,6 +554,8 @@
       });
       row.appendChild(gone);
       li.appendChild(row);
+      var edge = g.kind === 'area' && r.value ? T.around(g, scaleOf(page())).value : null;
+      if (edge) row.appendChild(el('span', '', 'Around the edge: ' + show('length', edge)));
       if (r.problem) li.appendChild(el('p', 'problem', r.problem));
       list.appendChild(li);
       if (g.id === fresh) focus = name;
@@ -471,7 +563,7 @@
     fresh = '';
     if (half) Array.prototype.forEach.call(list.querySelectorAll('input'), function (i) {
       if (i.dataset.id !== half.id) return;
-      i.value = half.words;
+      if (i.value !== half.words) { i.value = half.words; i.dataset.half = '1'; }
       i.focus({ preventScroll: true });
       i.setSelectionRange(half.at, half.at);
     });
@@ -487,7 +579,7 @@
       : 'Set the scale, then trace what you need on the drawing. The amounts go straight to the quote.');
     renderWalls(s);
     renderScale(s);
-    renderGroups();
+    A.settle('groups', renderGroups);
     Array.prototype.forEach.call(document.querySelectorAll('[data-tool]'), function (b) {
       b.setAttribute('aria-pressed', String(!!tool && tool.kind === b.dataset.tool && !tool.group));
     });
@@ -504,10 +596,9 @@
   $('scale-use').addEventListener('click', function () {
     var s = A.sheet(), pick = $('scale-pick').value, words = pick === 'other' ? $('scale-other').value : pick;
     if (!words) { A.toast('Choose a scale from the list first.'); return; }
-    var made = T.printedScale(words);
-    if (!made) { A.toast('That scale could not be read. Try 1/4" = 1\'-0" or 1:50.'); return; }
-    mine(page()).scale = made;
-    editing = false;
+    var next = T.printedScale(words);
+    if (!next) { A.toast('That scale could not be read. Try 1/4" = 1\'-0" or 1:50.'); return; }
+    if (!setScale(mine(page()), next)) return;
     render();
     A.requestDraw();
     A.changed();

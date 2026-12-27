@@ -306,6 +306,7 @@ input::placeholder, textarea::placeholder { color: var(--ink-2); opacity: .75; }
 .tool-buttons { display: flex; gap: 6px; margin-left: auto; }
 #sheet.tracing { cursor: crosshair; }
 #sheet.tracing.grabbing { cursor: grabbing; }
+.tool-buttons .chip { min-height: 34px; }
 .toolbar:not([hidden]) ~ .preview-note, .viewer:has(.toolbar:not([hidden])) .layers { display: none; }
 
 .scale-box { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--rule); border-left: 3px solid var(--rule); }
@@ -320,6 +321,8 @@ input::placeholder, textarea::placeholder { color: var(--ink-2); opacity: .75; }
 .scale-box select { flex: 1; min-width: 0; }
 #scale-other { margin-top: 8px; width: 100%; }
 #scale-form { margin-top: 12px; border-top: 1px solid var(--rule); padding-top: 6px; }
+/* Within reach however long the list below grows. */
+.tools { position: sticky; top: 47px; z-index: 2; padding: 8px 0; background: var(--sheet); }
 .tools .ghost { flex: 1; }
 .tools .ghost[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--sheet)); }
 
@@ -331,7 +334,8 @@ input::placeholder, textarea::placeholder { color: var(--ink-2); opacity: .75; }
 .groups .mini, .groups .problem { grid-column: 2 / -1; }
 .swatch { width: 11px; height: 11px; }
 .mini { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; }
-.mini .link { min-height: 26px; }
+.mini .link, .mini span { min-height: 26px; }
+.mini span { color: var(--ink-2); padding-top: 3px; }
 .problem { font-size: 13px; line-height: 1.4; }
 
 .status[data-state="sample"] .stamp, .status[data-state="hand"] .stamp { color: var(--accent); }
@@ -368,6 +372,7 @@ input::placeholder, textarea::placeholder { color: var(--ink-2); opacity: .75; }
 .sums tr:hover { background: none !important; }
 .sums .line-over td { border-top: 1px solid var(--rule); padding-top: 8px; }
 .sums .grand td { border-top: 1px solid var(--ink); padding-top: 10px; font-size: 17px; font-weight: 500; }
+#card-warn { white-space: pre-line; }
 #saved.bad { color: var(--redline); }
 
 dialog {
@@ -404,9 +409,10 @@ dialog h2 { margin: 0; font-size: 18px; font-weight: 500; }
 .drop b { font: 300 34px/1 var(--mono); letter-spacing: -.03em; }
 .drop span { font-size: 12px; letter-spacing: .18em; text-transform: uppercase; color: var(--ink-2); }
 .toast {
-  position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 11;
+  position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 11;
   padding: 9px 16px; background: var(--ink); color: var(--sheet);
   font-size: 13px; letter-spacing: .04em; border-radius: 2px;
+  width: max-content; max-width: min(620px, calc(100vw - 32px));
 }
 
 :root[data-host="artifact"] .needs-download { display: none; }
@@ -425,8 +431,9 @@ dialog h2 { margin: 0; font-size: 18px; font-weight: 500; }
   .sheets { max-width: calc(100% - 28px); bottom: 58px; }
   .preview-note { display: none; }
   .cell { padding: 14px 16px; }
-  .tabs { position: static; }
+  .tabs, .tools { position: static; }
   .line.open { margin: 0 -16px; padding: 0 16px; }
+  .tool-buttons .chip { min-height: 40px; }
   .toolbar { top: 8px; left: 8px; right: 8px; max-width: calc(100% - 16px); }
   /* At 16px a phone does not zoom the page when a box is tapped. */
   input, select, textarea { font-size: 16px; }
@@ -445,12 +452,12 @@ dialog h2 { margin: 0; font-size: 18px; font-weight: 500; }
 /* ---- Print: one clean report page ------------------------------------------ */
 
 @media print {
-  :root { --paper: #fff; --sheet: #fff; --ink: #10283c; --ink-2: #47627a; --rule: #b8c4cf; --accent: #0d6eb4; --redline: #b3301a; --check: #166445; color-scheme: light; }
+  :root, :root[data-theme], :root:not([data-theme="light"]) { --paper: #fff; --sheet: #fff; --ink: #10283c; --ink-2: #47627a; --rule: #b8c4cf; --accent: #0d6eb4; --redline: #b3301a; --check: #166445; color-scheme: light; }
   html, body { height: auto; }
   body { background: #fff; }
   .app, .desk { display: block; height: auto; }
   .bar-tools, .layers, .zoom, .sheets, .intro, .actions, .drop, .toast, .preview-note, .tabs, .toolbar, .alpha, #scale-form, .mini, #tech .weight { display: none !important; }
-  .bar { border-bottom: 1px solid var(--ink); padding: 0 0 8px; }
+  .bar { position: static; border-bottom: 1px solid var(--ink); padding: 0 0 8px; }
   .viewer { height: 105mm; background: none; border: 1px solid var(--rule); margin: 10px 0; }
   .block { border: 1px solid var(--ink); overflow: visible; }
   .cell { padding: 8px 14px; break-inside: avoid; }
@@ -461,6 +468,9 @@ dialog h2 { margin: 0; font-size: 18px; font-weight: 500; }
   /* The quote is its own document: nothing of the desk prints with it. */
   body[data-print="quote"] .app > :not(.paper) { display: none !important; }
   body[data-print="quote"] .paper { display: block; color: #111; font: 400 11pt/1.45 var(--display); }
+  .paper .paper-from { font-size: 14pt; font-weight: 600; line-height: 1.2; }
+  .paper .paper-contact { white-space: pre-wrap; color: #333; margin: 2pt 0 12pt; }
+  .paper .paper-from + h1 { margin-top: 12pt; }
   .paper h1 { font-size: 20pt; font-weight: 500; line-height: 1.2; }
   .paper h2 { font-size: 12pt; font-weight: 600; margin: 18pt 0 4pt; }
   .paper dl { display: grid; grid-template-columns: auto 1fr; gap: 2pt 14pt; margin: 10pt 0 16pt; }

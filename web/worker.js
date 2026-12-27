@@ -11,7 +11,7 @@ function pause() {
 
 function send(job, page, weight) {
   var r = QEngine.takeoff(page, weight);
-  postMessage({ type: 'sheet', job: job, page: page, report: r.report, strokes: r.strokes, ms: r.ms }, [r.strokes.buffer]);
+  postMessage({ type: 'sheet', job: job, page: page, weight: weight, report: r.report, strokes: r.strokes, ms: r.ms }, [r.strokes.buffer]);
 }
 
 async function run(m) {

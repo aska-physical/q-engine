@@ -20,6 +20,16 @@ var QPricing = (function () {
   var MONEY = ['material', 'labour', 'equipment'];
   var MAX_TEXT = 5000000, MAX_DIGITS = 30;
   var TWO = X.q(2);
+  /* Amounts with bottoms longer than this come from a damaged file, and adding
+   * them up would hang the page. Real ones need about a tenth of it. */
+  var LONGEST = 1n << 2000n;
+
+  /* What people call these things in a spreadsheet, for the app's own loader. */
+  var ALSO = { ea: 'each pc pcs piece pieces unit units sheet sheets roll rolls bag bags box boxes pail pails bundle bundles', lf: 'linft linealft lnft linearft linearfoot linearfeet', ft: 'foot feet', sqft: 'sf ft2 sqfeet squarefeet squarefoot squareft',
+    cuft: 'cf ft3 cubicfeet cubicfoot', cy: 'cuyd yd3 cubicyard cubicyards', m: 'metre metres meter meters lm', m2: 'sqm squaremetre squaremetres squaremeter squaremeters',
+    m3: 'cum cubicmetre cubicmetres cubicmeter cubicmeters', kg: 'kgs kilogram kilograms', lb: 'lbs pound pounds', t: 'tonne tonnes' };
+  var HEADS = { material: 'material_dollars', price: 'material_dollars', unitprice: 'material_dollars', labordollars: 'labour_dollars', labour: 'labour_dollars', labor: 'labour_dollars',
+    equipment: 'equipment_dollars', waste: 'waste_factor', itemcode: 'code', sku: 'code' };
 
   function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   function fail(message) { throw new Error(message); }
@@ -254,7 +264,32 @@ var QPricing = (function () {
     return n >= 16 && block.length > 1 && block.every(function (r) { return r.cells.length === rows[n].cells.length; });
   }
 
-  function fromCsv(text, name) {
+  /* Reads what a person plainly meant, so the strict reader below can stay
+   * strict: Each for ea, 5% for 0.05, a blank labour price for none. A blank
+   * material price stays a fault: a missing price must not become free. */
+  function loosen(rows) {
+    var head = rows[0].cells.map(function (h) {
+      var k = h.toLowerCase().replace(/\u00b2/g, '2').replace(/[^a-z0-9]+/g, '');
+      return CSV_KEYS.filter(function (c) { return c.replace(/_/g, '') === k; })[0] || (has(HEADS, k) ? HEADS[k] : h);
+    });
+    rows[0].cells = head;
+    rows.slice(1).forEach(function (r) {
+      head.forEach(function (k, i) {
+        var v = r.cells[i], s = v === undefined ? '' : v.trim(), m;
+        if (v === undefined) return;
+        if (k === 'code') { if (s[0] !== '#') r.cells[i] = s.toUpperCase().replace(/\s+/g, '_'); }
+        else if (k === 'unit') {
+          var u = s.toLowerCase().replace(/\u00b2/g, '2').replace(/\u00b3/g, '3').replace(/[^a-z0-9]+/g, '');
+          r.cells[i] = Object.keys(ALSO).filter(function (o) { return o === u || ALSO[o].split(' ').indexOf(u) >= 0; })[0] || v;
+        } else if (/^(labour|equipment)_dollars$/.test(k)) { if (/^(\$ ?)?-?$/.test(s)) r.cells[i] = '0'; }
+        else if (k === 'waste_factor' && (m = /^(\d{1,3}(?:\.\d{1,4})?) ?%$/.exec(s))) r.cells[i] = X.str(X.div(X.parse(m[1]), X.q(100)));
+        else if (/^(min_billable_qty|order_multiple)$/.test(k) && /^\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) r.cells[i] = s.replace(/,/g, '');
+      });
+    });
+    return ['labour_dollars', 'equipment_dollars', 'waste_factor', 'min_billable_qty'].filter(function (k) { return head.indexOf(k) < 0; });
+  }
+
+  function fromCsv(text, name, loose) {
     if (/^"?sep=/i.test(text)) fail('Delete the first line (sep=...), so the file starts with the column names.');
     var first = text.split(/\r\n|\r|\n/, 1)[0];
     [[';', 'semicolons'], ['\t', 'tabs']].forEach(function (s) {
@@ -263,7 +298,7 @@ var QPricing = (function () {
           'If it still uses ' + s[1] + ', replace them with commas in a text editor.');
       }
     });
-    var rows = readCsv(text), head = rows.length ? rows[0].cells : [], at = {};
+    var rows = readCsv(text), filled = loose && rows.length ? loosen(rows) : [], head = rows.length ? rows[0].cells : [], at = {}, faults = [];
     head.forEach(function (h, n) {
       if (CSV_KEYS.indexOf(h) < 0) {
         var letters = h.toLowerCase().replace(/[^a-z0-9]+/g, '');
@@ -273,17 +308,26 @@ var QPricing = (function () {
       if (has(at, h)) fail('The column ' + h + ' is there twice. Delete one of them.');
       at[h] = n;
     });
-    var missing = CSV_KEYS.filter(function (k) { return k !== 'order_multiple' && !has(at, k); });
+    var missing = CSV_KEYS.filter(function (k) { return k !== 'order_multiple' && !has(at, k) && filled.indexOf(k) < 0; });
     if (missing.length) {
       fail('This price list is missing ' + (missing.length > 1 ? 'the columns ' : 'the column ') + missing.join(', ') +
         '. The first row must name the columns: ' + CSV_KEYS.join(',') + ' (order_multiple is optional).');
     }
     var card = newCard();
     card.source = strip((name || '').replace(new RegExp(BROKEN.source, 'gu'), ''), 'The file name') || 'LOCAL_PRIVATE_CSV_RATE_CARD';
+    /* Every bad row is named at once: fixing a spreadsheet one message at a time
+     * means saving and loading it again for each. */
     rows.forEach(function (row, n) {
       if (!n) return;
+      try { read(row, n); } catch (e) { faults.push(e.message); }
+    });
+    if (faults.length) fail(faults.slice(0, 8).join('\n') + (faults.length > 8 ? '\nand ' + (faults.length - 8) + ' more rows.' : ''));
+    if (!card.order.length) fail('This price list has column names but no items under them.');
+    return { card: card, needs: ['tax_rate'], filled: filled };
+
+    function read(row, n) {
       var where = 'Row ' + row.line, cells = row.cells;
-      function get(key) { var v = has(at, key) ? cells[at[key]] : ''; return v === undefined ? '' : v; }
+      function get(key) { var v = has(at, key) ? cells[at[key]] : filled.indexOf(key) >= 0 ? '0' : ''; return v === undefined ? '' : v; }
       var code = strip(get('code'), where);
       if (code[0] === '#') {
         /* cardToCsv notes where the prices came from, so a sample stays marked. */
@@ -320,7 +364,7 @@ var QPricing = (function () {
       }
       addItem(card, checkPriced({
         code: code,
-        description: readDescription(strip(get('description'), where), where),
+        description: readDescription(strip(get('description').replace(/^'(?=[=+\-@\t\r])/, ''), where), where),
         unit: readUnit(strip(get('unit'), where), where),
         material_cents: dollars('material'),
         labour_cents: dollars('labour'),
@@ -329,14 +373,14 @@ var QPricing = (function () {
         min_billable_qty: number('min_billable_qty'),
         order_multiple: number('order_multiple')
       }, where), where);
-    });
-    if (!card.order.length) fail('This price list has column names but no items under them.');
-    return { card: card, needs: ['tax_rate'] };
+    }
   }
 
   /* text and file name -> {card, needs}. needs names what the file does not
-   * say and the app must ask for. Throws an Error in plain words. */
-  function parseCard(text, filename) {
+   * say and the app must ask for. Throws an Error in plain words. With `loose`,
+   * a CSV may say Each, 5% or leave labour blank; the rules it ends up under are
+   * the same. */
+  function parseCard(text, filename, loose) {
     var name = String(filename || '').split(/[\\/]/).pop(), kind = (/\.([a-z0-9]+)$/i.exec(name) || ['', ''])[1].toLowerCase();
     text = String(text);
     if (/^(xlsx?|xlsm|xlsb|ods|numbers)$/.test(kind) || text.slice(0, 2) === 'PK') {
@@ -349,7 +393,7 @@ var QPricing = (function () {
       fail('Some letters in this file cannot be read. In your spreadsheet choose Save As, then "CSV UTF-8 (Comma delimited)", and open that file.');
     }
     if (kind && kind !== 'json' && kind !== 'csv' && kind !== 'txt') fail('A price list must be a .csv or .json file. This one is .' + kind + '.');
-    return kind === 'json' || (kind !== 'csv' && /^\s*[{[]/.test(text)) ? fromJson(text) : fromCsv(text, name);
+    return kind === 'json' || (kind !== 'csv' && /^\s*[{[]/.test(text)) ? fromJson(text) : fromCsv(text, name, loose);
   }
 
   /* ---- Cards ------------------------------------------------------------- */
@@ -400,6 +444,8 @@ var QPricing = (function () {
     var note = CSV_KEYS.map(function (k, n) { return n ? '' : cell('# source: ' + card.source.replace(/[\r\n]+/g, ' ')); });
     return '\ufeff' + [CSV_KEYS, note].concat(list(card).map(function (i) {
       var raw = rawItem(i);
+      /* A description a spreadsheet would run as a formula goes out as words. */
+      if (/^[=+\-@\t\r]/.test(raw.description)) raw.description = "'" + raw.description;
       return CSV_KEYS.map(function (k) { return cell(raw[k]); });
     })).map(function (r) { return r.join(','); }).join('\r\n') + '\r\n';
   }
@@ -474,7 +520,7 @@ var QPricing = (function () {
           if (has(raw, r[0])) out[r[1]] = trying(r[0], function () { return readPercent(raw[r[0]], r[2], r[3], r[4]); });
         });
       if (has(raw, 'mobilization')) {
-        out.mobilization_cents = trying('mobilization', function () { return readDollars(String(raw.mobilization), 'Mobilization'); });
+        out.mobilization_cents = trying('mobilization', function () { return readDollars(String(raw.mobilization), 'The fixed charge'); });
       }
       if (has(raw, 'currency')) out.currency = trying('currency', function () { return readCurrency(strip(String(raw.currency), 'Currency')); });
       return { card: out };
@@ -490,6 +536,7 @@ var QPricing = (function () {
 
   /* Two ways to the same cents. The first adds fractions; the second clears
    * every denominator and works in whole numbers. */
+  function gcd(a, b) { while (b) { var t = a % b; a = b; b = t; } return a; }
   function checkerFractions(pairs, tax) {
     var sum = X.ZERO;
     pairs.forEach(function (p) { sum = X.add(sum, X.mul(p[0], X.q(p[1]))); });
@@ -576,6 +623,7 @@ var QPricing = (function () {
       var batch = String(line.batch === undefined || line.batch === null ? '' : line.batch).trim(), key = JSON.stringify([batch, code]);
       if (!has(byKey, key)) pools.push(byKey[key] = { item: item, batch: batch, net: X.ZERO, refs: [] });
       byKey[key].net = X.add(byKey[key].net, line.qty);
+      if (byKey[key].net[1] > LONGEST) return stop('ABSTAIN_UNWORKABLE', 'fraction_too_long:' + code, i, { code: code });
       if (line.refs) byKey[key].refs = byKey[key].refs.concat(line.refs);
     }
     if (!card.tax_rate) return stop('ABSTAIN_TAX_NOT_SET', 'tax_rate_not_set');
@@ -594,6 +642,13 @@ var QPricing = (function () {
     });
     if (card.mobilization_cents > 0n) pairs.push([X.ONE, card.mobilization_cents]);
 
+    /* One bottom number for the whole sum, worked out here first so that it can
+     * be refused before it grows. */
+    var bottom = 1n;
+    for (i = 0; i < pairs.length; i++) {
+      bottom = bottom / gcd(bottom, pairs[i][0][1]) * pairs[i][0][1];
+      if (bottom > LONGEST) return stop('ABSTAIN_UNWORKABLE', 'fraction_too_long');
+    }
     var direct = agreed(pairs, X.ZERO);
     if (!direct) return stop('ABSTAIN_DUAL_CHECKER_DRIFT', 'checkers_disagree');
     var overhead = X.halfUp(X.mul(X.q(direct.sub), card.overhead_rate));
@@ -628,6 +683,7 @@ var QPricing = (function () {
         return { title: 'An item is not in your price list', detail: line + ' uses ' + result.code + '. Add it to your price list, or pick another item.' };
       case 'ABSTAIN_UNIT_MISMATCH': return { title: 'The units do not match', detail: line + ' measures ' + name + ' in ' + unitName(result.unit) + ', but it is priced by ' + unitName(result.expected) + '. Change the line or the price list so they agree.' };
       case 'ABSTAIN_INVALID_QUANTITY': return { title: 'A quantity is missing', detail: line + ', ' + name + ', needs a quantity above zero.' };
+      case 'ABSTAIN_UNWORKABLE': return { title: 'These amounts cannot be added up', detail: 'Some of them have far more digits than any real amount. The project file or price list is probably damaged.' };
       case 'ABSTAIN_TAX_NOT_SET': return { title: 'Set the tax rate', detail: 'Your price list does not say what tax to charge. Type the rate, or 0 if none applies.' };
       case 'ABSTAIN_DUAL_CHECKER_DRIFT': return { title: 'The total could not be confirmed', detail: 'The total is worked out twice and the two did not agree, so it is not shown. Please report this with your project file.' };
       default: return { title: 'No total', detail: 'The quote could not be worked out (' + (result.reason || result.status) + ').' };

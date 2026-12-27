@@ -81,22 +81,29 @@ var QTakeoff = (function () {
     var n = Array.isArray(length) ? num(length) : length;
     return finite(n) && n > 0 ? n : 0;
   }
-  function lengthText(inches) { var a = X.near(inches, 16); return a ? X.feetInches(a) : 'far too long'; }
+  /* In the units it was typed in, so a slip of the unit shows. */
+  function lengthText(inches, metric) {
+    if (metric) { var mm = X.near(inches * 25.4, 1); return mm ? X.tidy(X.div(mm, X.q(1000)), 3) + ' m' : 'far too long'; }
+    var a = X.near(inches, 16);
+    return a ? X.feetInches(a) : 'far too long';
+  }
 
   /* From two clicks on a dimension somebody can read. Null when the clicks are
-   * too close together to be worth anything. */
-  function measuredScale(p1, p2, length) {
+   * too close together to be worth anything, or the length would make a drawing
+   * bigger than life or smaller than any map: that is a slip of the unit. */
+  function measuredScale(p1, p2, length, metric) {
     var want = inchesOf(length);
     if (!isPoint(p1) || !isPoint(p2) || !want || gap(p1, p2) < MIN_LINE) return null;
     var per = want / gap(p1, p2);
-    var scale = { inchesPerPoint: per, how: 'measured', label: 'set from a ' + lengthText(want) + ' dimension', check: null,
+    if (per * 72 < 0.9 || per * 72 > 13000) return null;
+    var scale = { inchesPerPoint: per, how: 'measured', label: 'set from a ' + lengthText(want, metric) + ' dimension', check: null,
       line: [[p1[0], p1[1]], [p2[0], p2[1]]] };
     return usable(scale) ? scale : null;
   }
   function usable(scale) { return !!scale && finite(scale.inchesPerPoint) && scale.inchesPerPoint > 1e-4 && scale.inchesPerPoint < 1e4; }
 
   /* The same scale with `check` filled in. A failed check stops measuring. */
-  function checkScale(scale, p1, p2, length) {
+  function checkScale(scale, p1, p2, length, metric) {
     function mark(ok, error, label) {
       var out = { inchesPerPoint: scale.inchesPerPoint, how: scale.how, label: scale.label, check: { ok: ok, error: error, label: label } };
       if (scale.line) out.line = scale.line;
@@ -111,7 +118,7 @@ var QTakeoff = (function () {
       return mark(false, null, 'That is the dimension the scale was set from, so it proves nothing. Pick a different one.');
     }
     var got = gap(p1, p2) * scale.inchesPerPoint, error = got / want - 1;
-    var says = 'The drawing says ' + lengthText(want) + ' and this scale gives ' + lengthText(got);
+    var says = 'The drawing says ' + lengthText(want, metric) + ' and this scale gives ' + lengthText(got, metric);
     if (Math.abs(error) <= AGREE) return mark(true, error, 'Checked. ' + says + '.');
     var times = want / got, hint = '';
     [[2, 'half size'], [Math.SQRT2, 'one paper size smaller'], [0.5, 'double size'], [Math.SQRT1_2, 'one paper size larger']].forEach(function (k) {
@@ -119,7 +126,7 @@ var QTakeoff = (function () {
     });
     var off = Math.abs(error) * 100;
     return mark(false, error, says + ', which is ' + (off >= 1000 ? 'nowhere near' : off.toFixed(off < 10 ? 1 : 0) + '% too ' + (error > 0 ? 'long' : 'short')) + '.' + hint +
-      ' Do not measure with this scale. Set it again from a dimension you can read.');
+      ' Do not measure with this scale. Zoom in and click closer to the ends, or set it again from another dimension.');
   }
 
   function accepted(report) { return !!report && report.status === 'ACCEPTED' && !!report.takeoff && !!report.grid; }
@@ -428,6 +435,19 @@ var QTakeoff = (function () {
     return X.cmp(total, X.ZERO) > 0 ? yes(total) : no('The cut-outs take away the whole area.');
   }
 
+  /* Once around the outside of a traced area, for a wall or a baseboard. Pieces
+   * that share a side would count it twice, so then there is no answer. */
+  function around(group, scale) {
+    var whole = measure(group, scale);
+    if (!whole.value) return whole;
+    var loops = group.shapes.filter(function (s) { return !s.minus && s.pts.length; }).map(function (s) {
+      var c = corners(s.pts, true);
+      return { pts: c.concat([c[0]]), minus: false };
+    });
+    var r = measure({ kind: 'length', shapes: loops }, scale);
+    return r.value ? r : no('Pieces of this area share a side, which would count twice. Trace this length by itself.');
+  }
+
   /* ---- Snapping --------------------------------------------------------------- */
 
   /* near(x, y, radius) is the closest line end or crossing as [x, y], or null. */
@@ -680,6 +700,9 @@ var QTakeoff = (function () {
       (sheet.groups || []).forEach(function (g) {
         var m = measure(g, scale), label = String(g.name || '').trim() || 'Unnamed measurement';
         put('hand:' + sheet.page + ':' + g.id, label, g.kind, m.value, m.problem, unnamed(label) ? null : { how: 'hand', kind: g.kind, name: label });
+        if (g.kind !== 'area') return;
+        var edge = around(g, scale);
+        put('hand:' + sheet.page + ':' + g.id + ':edge', label + ', around the edge', 'length', edge.value, edge.problem, unnamed(label) ? null : { how: 'hand', kind: 'edge', name: label });
       });
     });
     return list;
@@ -694,6 +717,7 @@ var QTakeoff = (function () {
   function unitOf(name) { return typeof name === 'string' && Object.prototype.hasOwnProperty.call(X.UNITS, name) ? X.UNITS[name] : null; }
   function positive(text) { var a = X.parse(text); return a && a[0] > 0n ? a : null; }
   function figure(a) { return X.tidy(a, X.cmp(a, X.ONE) < 0 ? 4 : 2); }
+  function piece(unit) { return unit === 'ea' ? 'piece' : X.UNITS[unit].name; }
   function withUnit(a, unit) { return figure(a) + ' ' + X.UNITS[unit].name; }
 
   /* What to add to get from one kind to a bigger one. */
@@ -746,15 +770,24 @@ var QTakeoff = (function () {
       var text = String(line.by[i]).trim();
       if (!text) continue;
       var len = X.parseLength(text);
+      if (!len && /\d,\d/.test(text)) return stop('by', 'Write ' + text + ' without the comma, like 3800 mm or 3.8 m.');
       if (!len) return stop('by', /^[\d.\/ -]+$/.test(text) ? 'Say what ' + text + ' is measured in, like ' + text + '" or ' + text + "'." : 'This length could not be read: ' + text + '. Write it like 8\', 4" or 100 mm.');
       if (len[0] <= 0n) return stop('by', 'A length of zero leaves nothing to order.');
       by.push({ text: text, value: len });
-      if (/m$/i.test(text)) metric = true;
+      if (/(m|met(er|re)s?)$/i.test(text)) metric = true;
     }
     var per = line.per || null, each = per && unitOf(per.unit);
     if (per) {
       if (!each) return stop('per', 'Pick what one covers: square feet, feet, or something else.');
       if (!positive(per.count) || !positive(per.amount)) return stop('per', 'Fill in both numbers, like 1 for every 32 sq ft.');
+      /* '1 for every 32 sq ft' was true of the sheet it was written for. It says
+       * nothing about a different material, or the same one sold another way. */
+      if ((per.item && item.code && per.item !== item.code) || (per.sold && per.sold !== item.unit)) {
+        var stale = stop('per', per.item && item.code && per.item !== item.code ? 'These numbers were written for another material. Check that they are right for this one.'
+          : 'These numbers were written when it was sold by the ' + (unitOf(per.sold) ? piece(per.sold) : per.sold) + '. It is now sold by the ' + piece(item.unit) + '. Check them.');
+        stale.stale = true;
+        return stale;
+      }
       metric = /^m|^kg$|^t$/.test(per.unit);
     }
 
@@ -808,7 +841,7 @@ var QTakeoff = (function () {
 
   var ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/, CODE = /^[A-Z0-9_.-]{2,64}$/;
   var AUTO = ['floor_area', 'wall_length', 'outside_wall_length', 'inside_wall_length', 'overall_width', 'overall_depth', 'doors', 'doors_inside', 'doors_outside', 'windows', 'room_count'];
-  var KEY = new RegExp('^(?:|typed|auto:\\d{1,4}:(?:' + AUTO.join('|') + '|room:\\d{1,5}:(?:area|perimeter))|hand:\\d{1,4}:[A-Za-z0-9][A-Za-z0-9_-]{0,63})$');
+  var KEY = new RegExp('^(?:|typed|auto:\\d{1,4}:(?:' + AUTO.join('|') + '|room:\\d{1,5}:(?:area|perimeter))|hand:\\d{1,4}:[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?::edge)?)$');
 
   function bad(what) { throw new Error('This file cannot be used: ' + what + '.'); }
   function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
@@ -839,9 +872,11 @@ var QTakeoff = (function () {
   function usage(raw, what) {
     var per = null;
     if (raw.per !== null && raw.per !== undefined) {
-      object(raw.per, what + ', what one covers', ['count', 'amount', 'unit']);
+      object(raw.per, what + ', what one covers', ['count', 'amount', 'unit', 'item', 'sold']);
       per = { count: string(raw.per.count, what + ', what one covers', 200), amount: string(raw.per.amount, what + ', what one covers', 200), unit: string(raw.per.unit, what + ', what one covers', 12) };
       if (per.unit && !unitOf(per.unit)) bad(what + ' has a unit this version does not know');
+      if (raw.per.item !== undefined) per.item = match(raw.per.item, CODE, what + ', what one covers');
+      if (raw.per.sold !== undefined) { per.sold = string(raw.per.sold, what, 12); if (!unitOf(per.sold)) bad(what + ' has a unit this version does not know'); }
     }
     var code = string(raw.code, what + ', item code', 64);
     if (code && !CODE.test(code)) bad(what + ', item code is damaged');
@@ -883,7 +918,7 @@ var QTakeoff = (function () {
     var r = object(raw, what, ['how', 'kind', 'name', 'unit']);
     one(r.how, ['auto', 'hand', 'typed'], what);
     if (r.how === 'typed') return { how: 'typed', unit: typedOf({ amount: '', unit: r.unit }, what).unit };
-    var role = { how: r.how, kind: one(r.kind, r.how === 'hand' ? ['length', 'area', 'count'] : AUTO.concat('room_area', 'room_perimeter'), what) };
+    var role = { how: r.how, kind: one(r.kind, r.how === 'hand' ? ['length', 'area', 'count', 'edge'] : AUTO.concat('room_area', 'room_perimeter'), what) };
     if (r.how === 'hand' || /^room_[ap]/.test(r.kind)) role.name = string(r.name, what, 200);
     return role;
   }
@@ -907,31 +942,38 @@ var QTakeoff = (function () {
   function newId(letter) { return letter + Date.now().toString(36) + (count++).toString(36) + Math.floor(Math.random() * 46656).toString(36); }
   function newLine() { return { id: newId('l'), code: '', batch: '', source: '', typed: { amount: '', unit: '' }, times: '1', by: [], per: null, note: '' }; }
 
+  /* The one thing on a sheet a remembered measurement can mean, or ''. */
+  function find(r, wanted, all, page) {
+    if (!r) return '';
+    var here = (all || []).filter(function (s) { return page === undefined || page === null || s.sheet === page; });
+    function named(kind, name) { return here.filter(function (s) { return s.role && s.role.how === 'hand' && s.role.kind === kind && squash(s.role.name) === squash(name); }); }
+    var hits = here.filter(function (s) { return s.role && s.role.how === r.how && s.role.kind === r.kind && squash(s.role.name || '') === squash(r.name || ''); });
+    /* On a sheet traced by hand, a shape given the same name stands in. */
+    if (!hits.length && r.how === 'auto') {
+      if (r.kind === 'room_area') hits = named('area', r.name);
+      else if (r.kind === 'room_perimeter') hits = named('edge', r.name);
+      if (!hits.length && wanted) hits = named(/area$/.test(r.kind) ? 'area' : /length$|perimeter$|^overall/.test(r.kind) ? 'length' : 'count', wanted);
+    }
+    return hits.length === 1 ? hits[0].key : '';
+  }
+
   /* The recipe applied to a sheet. A line finds its amount when exactly one
    * thing on the sheet is that kind of thing. Otherwise it comes back with no
    * source, and `wanted` says what to look for. */
   function fromTemplate(template, all, page) {
-    var here = (all || []).filter(function (s) { return page === undefined || page === null || s.sheet === page; });
     return checkTemplate(template).lines.map(function (u) {
-      var line = newLine(), r = u.role, hits = [];
+      var line = newLine(), r = u.role;
       ['code', 'batch', 'times', 'by', 'per', 'note'].forEach(function (k) { line[k] = u[k]; });
       if (r && r.how === 'typed') { line.source = 'typed'; line.typed.unit = r.unit; return line; }
-      if (r) {
-        hits = here.filter(function (s) { return s.role && s.role.how === r.how && s.role.kind === r.kind && squash(s.role.name || '') === squash(r.name || ''); });
-        /* On a sheet traced by hand, a shape given the same name stands in. */
-        if (!hits.length && r.how === 'auto' && u.wanted) {
-          var kind = /area$/.test(r.kind) ? 'area' : /length$|perimeter$|^overall/.test(r.kind) ? 'length' : 'count';
-          hits = here.filter(function (s) { return s.role && s.role.how === 'hand' && s.kind === kind && squash(s.label) === squash(u.wanted); });
-        }
-      }
-      if (hits.length === 1) line.source = hits[0].key; else { line.wanted = u.wanted; line.role = r; }
+      line.source = find(r, u.wanted, all, page);
+      if (!line.source) { line.wanted = u.wanted; line.role = r; }
       return line;
     });
   }
 
   /* ---- Project files --------------------------------------------------------------- */
 
-  var FORMAT = 'q-engine-project', DETAILS = ['company', 'customer', 'project', 'number', 'date', 'validDays', 'notes'];
+  var FORMAT = 'q-engine-project', DETAILS = ['company', 'contact', 'customer', 'project', 'number', 'date', 'validDays', 'notes'];
 
   function checkScaleData(s, what) {
     if (s === null || s === undefined) return null;
@@ -978,7 +1020,7 @@ var QTakeoff = (function () {
     var out = { format: FORMAT, version: 1, file: { name: string(file.name, 'the drawing name', 1000), hash: match(file.hash, /^[A-Za-z0-9-]{0,128}$/, 'the drawing'), pages: file.pages }, sheets: {} };
     Object.keys(object(raw.sheets, 'the list of sheets')).forEach(function (page) {
       if (!/^(?:0|[1-9]\d{0,3})$/.test(page)) bad('the list of sheets is damaged');
-      var what = 'sheet ' + (Number(page) + 1), sheet = object(raw.sheets[page], what, ['scale', 'groups', 'name', 'walls']), used = {};
+      var what = 'sheet ' + (Number(page) + 1), sheet = object(raw.sheets[page], what, ['scale', 'groups', 'name', 'walls', 'proof', 'weight']), used = {};
       out.sheets[page] = {
         scale: checkScaleData(sheet.scale, 'the scale of ' + what),
         groups: array(sheet.groups, what, 2000).map(function (g) {
@@ -999,6 +1041,13 @@ var QTakeoff = (function () {
         name: string(sheet.name, 'the name of ' + what, 200),
         walls: one(sheet.walls === undefined ? '' : sheet.walls, ['', 'all', 'missing'], 'the wall check of ' + what)
       };
+      /* Which reading the answer about the walls was for, and the wall line
+       * thickness that gave it, so the same drawing reads the same next time. */
+      if (sheet.proof) out.sheets[page].proof = match(sheet.proof, /^[0-9a-f]{64}$/, 'the wall check of ' + what);
+      if (sheet.weight !== undefined && sheet.weight !== null) {
+        if (!finite(sheet.weight) || sheet.weight < 0.05 || sheet.weight > 5) bad('the wall line thickness of ' + what + ' is damaged');
+        out.sheets[page].weight = sheet.weight;
+      }
     });
     out.lines = array(raw.lines, 'the list of materials', 5000).map(function (line, i) {
       var what = 'line ' + (i + 1);
@@ -1037,7 +1086,7 @@ var QTakeoff = (function () {
           return { id: g.id, name: g.name || '', kind: g.kind, shapes: g.shapes.map(function (h) { return { pts: h.pts, minus: !!h.minus }; }) };
         }),
         name: s.name || '',
-        walls: s.walls || ''
+        walls: s.walls || '', proof: s.proof || '', weight: s.weight || null
       };
     });
     return JSON.stringify(checkProject({
@@ -1049,7 +1098,7 @@ var QTakeoff = (function () {
   }
 
   return { MIN_LINE: MIN_LINE, SCALES: SCALES, printedScale: printedScale, measuredScale: measuredScale, checkScale: checkScale, sheetScale: sheetScale, findScales: findScales,
-    measure: measure, measureShape: measureShape, makeSnapper: makeSnapper, ortho: ortho,
+    around: around, find: find, measure: measure, measureShape: measureShape, makeSnapper: makeSnapper, ortho: ortho,
     roomNames: roomNames, sources: sources, newLine: newLine, resolve: resolve,
     toTemplate: toTemplate, parseTemplate: parseTemplate, fromTemplate: fromTemplate,
     serializeProject: serializeProject, parseProject: parseProject };

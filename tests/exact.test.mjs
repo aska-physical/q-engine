@@ -55,3 +55,10 @@ test('display', () => {
   assert.equal(s(X.near(12.34, 16)), '197/16');
   assert.equal(X.near(NaN, 16), null);
 });
+
+test('metric lengths the way people write them', () => {
+  const mm = (text) => X.str(X.mul(X.parseLength(text), X.q(127, 5)));
+  assert.deepEqual([mm('2,4 m'), mm('2.4 metres'), mm('3800mm'), mm('12,50 cm'), mm('1 meter')], ['2400', '2400', '3800', '125', '1000']);
+  // Thousands or decimals? Nobody can say, so it is not guessed at.
+  assert.deepEqual(['3,800 mm', '3,8', '1,5\'', '16 310 mm'].map((t) => X.parseLength(t)), [null, null, null, null]);
+});

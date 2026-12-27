@@ -49,7 +49,11 @@ var QApp = (function () {
     key: null,         // (event) -> true when a tool used it
     opened: null,      // (file {name, hash, sample}, bytes) a new drawing replaces the old
     busy: null,        // () -> true while a tool is in use
-    left: null,        // () the desk has moved to another sheet
+    left: null,        // (gone) the desk has moved to another sheet, or, if gone, another drawing
+    leaving: null,     // () the drawing is about to be replaced: last chance to save it
+    chose: null,       // (page, weight) someone set the wall line thickness
+    weight: null,      // (page) -> the wall line thickness a person chose for it, or null
+    walls: null,       // (page) -> 'all' | 'missing' | '' what a person said about this reading
     sheet: null,       // (page) a sheet has been read, or read again
     shown: null,       // (page) another sheet is on the desk
     done: null,        // () every sheet has been read
@@ -215,17 +219,24 @@ var QApp = (function () {
   /* ---- Engine runner ------------------------------------------------------ */
 
   var runner = (function () {
-    var worker = null, inline = false, handler = function () {};
+    var worker = null, inline = false, handler = function () {}, last = 0;
     function start() {
       try {
         worker = new Worker(asset('worker.js'));
         worker.onmessage = function (e) { handler(e.data); };
-        worker.onerror = function () { worker = null; inline = true; };
+        /* A reader that will not start has taken the file down with it. Say so,
+         * so the sheet can be traced, and read the next one on this thread. */
+        worker.onerror = function (e) {
+          if (e && e.preventDefault) e.preventDefault();
+          worker = null;
+          inline = true;
+          handler({ type: 'error', job: last, message: 'The reader could not start.' });
+        };
       } catch (err) { inline = true; }
     }
     /* Same protocol as the worker, on this thread. */
     function direct(m) {
-      QEngine.load(asset('qe.wasm')).then(function () {
+      Promise.resolve().then(function () { return QEngine.load(asset('qe.wasm')); }).then(function () {
         if (m.type === 'retake') return emit(m.job, m.page, m.weight);
         var pages = QEngine.open(new Uint8Array(m.bytes));
         handler({ type: 'opened', job: m.job, pages: pages });
@@ -240,11 +251,12 @@ var QApp = (function () {
     }
     function emit(job, page, weight) {
       var r = QEngine.takeoff(page, weight);
-      handler({ type: 'sheet', job: job, page: page, report: r.report, strokes: r.strokes, ms: r.ms });
+      handler({ type: 'sheet', job: job, page: page, weight: weight, report: r.report, strokes: r.strokes, ms: r.ms });
     }
     return {
       on: function (fn) { handler = fn; },
       post: function (m, transfer) {
+        last = m.job;
         if (!worker && !inline) start();
         if (worker) {
           try { worker.postMessage(m, transfer || []); return; } catch (err) { worker = null; inline = true; }
@@ -304,7 +316,7 @@ var QApp = (function () {
 
   function prepare(msg) {
     var r = msg.report, strokes = msg.strokes, n = strokes.length / 5;
-    var s = { report: r, ms: msg.ms, count: n, ok: r.status === 'ACCEPTED', rot: r.rotate || 0, rooms: [], revealed: false, strokes: strokes, page: msg.page };
+    var s = { report: r, ms: msg.ms, count: n, ok: r.status === 'ACCEPTED', rot: r.rotate || 0, rooms: [], revealed: false, strokes: strokes, page: msg.page, weight: msg.weight };
     var box = r.page_bbox;
     if (!box && n) {
       box = [Infinity, Infinity, -Infinity, -Infinity];
@@ -709,7 +721,7 @@ var QApp = (function () {
 
   /* ---- Pointer, wheel and keys --------------------------------------------- */
 
-  var pointers = new Map(), drag = null, pinch = 0;
+  var pointers = new Map(), drag = null, pinch = 0, middle = null;
 
   function roomAt(sx, sy) {
     var s = state.sheets[state.current];
@@ -723,13 +735,19 @@ var QApp = (function () {
     return [e.clientX - r.left, e.clientY - r.top];
   }
 
+  /* The mouse press a browser makes up after a touch would take the cursor out
+   * of a box this very tap has opened. */
+  canvas.addEventListener('touchend', function (e) { e.preventDefault(); }, { passive: false });
+  canvas.addEventListener('contextmenu', function (e) { if (hooks.busy && hooks.busy()) e.preventDefault(); });
   canvas.addEventListener('pointerdown', function (e) {
+    if (e.pointerType === 'touch') e.preventDefault();
     canvas.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, local(e));
-    if (pointers.size === 1) drag = { at: local(e), view: state.view, moved: false };
+    if (pointers.size === 1) drag = { at: local(e), view: state.view, moved: false, button: e.button };
     else if (pointers.size === 2) {
       var p = Array.from(pointers.values());
       pinch = Math.hypot(p[0][0] - p[1][0], p[0][1] - p[1][1]);
+      middle = [(p[0][0] + p[1][0]) / 2, (p[0][1] + p[1][1]) / 2];
       drag = null;
     }
   });
@@ -739,13 +757,16 @@ var QApp = (function () {
     if (pointers.size === 2) {
       var p = Array.from(pointers.values());
       var d = Math.hypot(p[0][0] - p[1][0], p[0][1] - p[1][1]);
-      if (pinch > 0 && d > 0) zoomAt(d / pinch, (p[0][0] + p[1][0]) / 2, (p[0][1] + p[1][1]) / 2);
+      var now = [(p[0][0] + p[1][0]) / 2, (p[0][1] + p[1][1]) / 2], v = state.view;
+      if (middle) state.view = { k: v.k, tx: v.tx + now[0] - middle[0], ty: v.ty + now[1] - middle[1] };
+      if (pinch > 0 && d > 0) zoomAt(d / pinch, now[0], now[1]);
       pinch = d;
+      middle = now;
       return;
     }
     if (drag) {
       var dx = at[0] - drag.at[0], dy = at[1] - drag.at[1];
-      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+      if (!drag.moved && Math.hypot(dx, dy) < (e.pointerType === 'touch' ? 10 : 4)) return;
       drag.moved = true;
       canvas.classList.add('grabbing');
       state.view = { k: drag.view.k, tx: drag.view.tx + dx, ty: drag.view.ty + dy };
@@ -762,7 +783,7 @@ var QApp = (function () {
   function release(e) {
     pointers.delete(e.pointerId);
     canvas.classList.remove('grabbing');
-    if (drag && !drag.moved && e.type === 'pointerup') {
+    if (drag && !drag.moved && drag.button === 0 && e.type === 'pointerup') {
       var at = local(e);
       if (!(hooks.click && hooks.click(at, e))) {
         var hit = roomAt(at[0], at[1]);
@@ -773,6 +794,7 @@ var QApp = (function () {
     }
     drag = null;
     pinch = 0;
+    middle = null;
   }
   canvas.addEventListener('pointerup', release);
   canvas.addEventListener('pointercancel', release);
@@ -910,9 +932,28 @@ var QApp = (function () {
     });
     var whole = !item.bbox || (r.page_bbox && item.bbox.every(function (v, i) { return Math.abs(v - r.page_bbox[i]) < 1e-6; }));
     $('review-find-row').hidden = whole;
+    if (document.activeElement !== $('weight')) $('weight').value = s.weight || 0.62;
     text('tech-stage', item.stage);
     text('tech-reason', item.reason);
     text('tech-strokes', group(String(s.count)) + (r.preview ? ' (preview only)' : ''));
+  }
+
+  /* The drawing's own number, 'A-101', from the lower right corner of the page
+   * as it is read. An index of sheets lists many, so where it stands decides. */
+  function sheetNumber(info) {
+    var box = info.box, m = ROT[info.rotate] || ROT[0], best = '', far = 0;
+    (info.text || []).forEach(function (t) {
+      var words = t.str.trim();
+      if (!/^[A-Z]{1,3}[ .-]?\d{1,3}(?:[.-]\d{1,3})?[A-Z]?$/.test(words)) return;
+      var u = (t.x - box[0]) / (box[2] - box[0]), v = (t.y - box[1]) / (box[3] - box[1]);
+      var x = m[0] * u + m[2] * v + m[4], y = m[1] * u + m[3] * v + m[5];   // across and down, 0 to 1
+      if (x > 0.75 && y > 0.75 && x + y > far) { far = x + y; best = words; }
+    });
+    return best;
+  }
+  function sheetName(i) {
+    var s = state.sheets[i];
+    return 'Sheet ' + (i + 1) + (s && s.number ? ' (' + s.number + ')' : '');
   }
 
   function renderSheets() {
@@ -925,9 +966,9 @@ var QApp = (function () {
       b.type = 'button';
       dot.className = s ? (s.ok ? 'ok' : 'review') : '';
       b.appendChild(dot);
-      b.appendChild(document.createTextNode('Sheet ' + (i + 1)));
+      b.appendChild(document.createTextNode(s && s.number ? (i + 1) + ' \u00b7 ' + s.number : 'Sheet ' + (i + 1)));
       b.setAttribute('aria-current', i === state.current ? 'true' : 'false');
-      b.setAttribute('aria-label', 'Sheet ' + (i + 1) + (s ? (s.ok ? ', measured' : ', to trace by hand') : ', reading'));
+      b.setAttribute('aria-label', sheetName(i) + (s ? (s.ok ? ', measured' : ', to trace by hand') : ', reading'));
       b.disabled = !s;
       b.addEventListener('click', function () { state.chose = true; show(i); });
       nav.appendChild(b);
@@ -1076,6 +1117,7 @@ var QApp = (function () {
   /* ---- Copy, CSV, print ------------------------------------------------------- */
 
   var toastTimer = 0;
+  function hush() { clearTimeout(toastTimer); $('toast').hidden = true; }
   /* A passing note, with one thing to press if it can be taken back. */
   function toast(message, action, fn) {
     var el = $('toast');
@@ -1116,21 +1158,30 @@ var QApp = (function () {
     return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
   }
 
+  /* Nothing leaves here called verified while a person has said, or has not yet
+   * been asked, that a wall is missing from it. */
+  function doubt() {
+    if (state.sample || !hooks.walls) return '';
+    var said = hooks.walls(state.current);
+    return said === 'missing' ? 'NOT COMPLETE: a person reported that the reader missed a wall.' : said ? '' : 'Not yet confirmed by a person: that every wall was found.';
+  }
+
   function summary(s) {
     var r = s.report, t = r.takeoff, i = UNITS.imperial, m = UNITS.metric;
     var lines = [
-      state.name + (state.pages > 1 ? ', sheet ' + (state.current + 1) + ' of ' + state.pages : ''),
+      state.name + (state.pages > 1 ? ', sheet ' + (state.current + 1) + ' of ' + state.pages : '')
+    ].concat(doubt() ? [doubt()] : [], [
       'Floor area: ' + i.area(s.area) + ' sq ft (' + m.area(s.area) + ' m²), to wall centerlines',
       'Wall length: ' + i.length(s.walls) + ' (' + m.length(s.walls) + ')',
       'Rooms: ' + s.rooms.length + '   Doors: ' + t.doors + '   Windows: ' + t.windows,
       'Overall: ' + i.length(s.width) + ' x ' + i.length(s.depth),
       'Scale: ' + scaleText(r),
       ''
-    ];
+    ]);
     s.rooms.forEach(function (room) {
       lines.push(room.no + '. ' + room.name + ': ' + i.area(room.area) + ' sq ft, perimeter ' + i.length(room.perimeter));
     });
-    lines.push('', 'Verified by ' + r.engine + ', certificate ' + r.certificate_sha256);
+    lines.push('', (doubt() ? 'Read by ' : 'Verified by ') + r.engine + ', certificate ' + r.certificate_sha256);
     return lines.join('\n');
   }
 
@@ -1138,14 +1189,14 @@ var QApp = (function () {
     var r = s.report, t = r.takeoff, i = UNITS.imperial, m = UNITS.metric;
     var q = csvCell;
     var rows = [
-      ['Q-Engine takeoff'], ['File', state.name], ['Sheet', state.current + 1], ['Scale', scaleText(r)],
+      ['Q-Engine takeoff'], ['File', state.name], ['Sheet', state.current + 1]].concat(doubt() ? [['Warning', doubt()]] : [], [['Scale', scaleText(r)],
       ['Floor area (sq ft)', i.area(s.area, true)], ['Floor area (m2)', m.area(s.area, true)],
       ['Wall length (ft)', fixed(s.walls, 1n, 12n, 3, true)], ['Wall length (m)', fixed(s.walls, 254n, 10000n, 3, true)],
       ['Rooms', s.rooms.length], ['Doors', t.doors], ['Windows', t.windows],
       ['Overall width (in)', r.dimensions.x[0].inches], ['Overall depth (in)', r.dimensions.y[0].inches],
       ['Certificate SHA-256', r.certificate_sha256], [],
       ['No.', 'Room', 'Area (sq ft)', 'Area (m2)', 'Perimeter (ft)', 'Perimeter (m)', 'Exact area (sq in)', 'Exact perimeter (in)']
-    ];
+    ]);
     s.rooms.forEach(function (room) {
       rows.push([room.no, room.name, i.area(room.area, true), m.area(room.area, true), fixed(room.perimeter, 1n, 12n, 3, true),
         fixed(room.perimeter, 254n, 10000n, 3, true), room.exactArea, room.exactPerimeter]);
@@ -1188,13 +1239,57 @@ var QApp = (function () {
   });
   $('retake').addEventListener('click', function () {
     var weight = parseFloat($('weight').value);
-    if (!(weight > 0)) return toast('Enter a line thickness above zero.');
+    if (!(weight >= 0.05 && weight <= 5)) return toast('Enter a line thickness from 0.05 to 5 points.');
     var page = state.current;
     state.sheets[page] = null;
     render();
     requestDraw();
+    if (hooks.left) hooks.left();
+    if (hooks.chose) hooks.chose(page, weight);
     runner.post({ type: 'retake', job: state.job, page: page, weight: weight });
   });
+  /* A project can bring its own wall line thickness for a sheet already read. */
+  function reread() {
+    state.sheets.forEach(function (s, page) {
+      var want = s && hooks.weight && hooks.weight(page);
+      if (!s || s.weight === undefined || s.weight === (want || 0.62)) return;
+      state.sheets[page] = null;
+      runner.post({ type: 'retake', job: state.job, page: page, weight: want || 0.62 });
+    });
+  }
+
+  /* ---- Lists that redraw themselves ------------------------------------------------- */
+
+  /* A list drawn again while a finger is down, or while the cursor is on its way
+   * to the next box, takes that box away: the click is lost and so is whatever is
+   * typed next. So a redraw waits until the press and the move are over. */
+  var pressed = false, moving = false, popup = null, held = {};
+  function settle(key, fn) {
+    if (pressed || moving || popup) { held[key] = fn; return; }
+    delete held[key];
+    fn();
+  }
+  function flush() {
+    if (pressed || moving || popup) return;
+    var due = held;
+    held = {};
+    Object.keys(due).forEach(function (k) { due[k](); });
+  }
+  function later() { setTimeout(flush, 0); }
+  window.addEventListener('pointerdown', function (e) {
+    pressed = true;
+    popup = e.target && e.target.tagName === 'SELECT' ? e.target : null;   // its list may be open until it changes or is left
+  }, true);
+  ['pointerup', 'pointercancel', 'blur'].forEach(function (name) {
+    window.addEventListener(name, function (e) { if (name === 'blur' && e.target !== window) return; pressed = false; later(); }, true);
+  });
+  window.addEventListener('pointermove', function (e) { if (pressed && e.pointerType === 'mouse' && !e.buttons) { pressed = false; later(); } }, true);
+  document.addEventListener('change', function (e) {
+    if (e.target === popup) popup = null;
+    moving = true;
+    setTimeout(function () { moving = false; flush(); }, 0);
+  }, true);
+  document.addEventListener('focusout', function (e) { if (e.target === popup) { popup = null; later(); } }, true);
 
   /* ---- Files -------------------------------------------------------------------- */
 
@@ -1213,11 +1308,15 @@ var QApp = (function () {
     } catch (err) { return Promise.resolve(weak()); }
   }
 
+  /* Whatever was chosen last is what opens, however long each file takes. */
   var asked = 0;
-  function measure(bytes, name, sample) {
-    var turn = ++asked;
+  function measure(bytes, name, sample, turn) {
+    if (turn !== asked) return Promise.resolve();
     return fingerprint(bytes).then(function (hash) {
       if (turn !== asked) return;
+      if (hooks.left) hooks.left(true);
+      if (hooks.leaving) hooks.leaving();
+      hush();
       state.job++;
       state.sheets = [];
       state.pages = 1;
@@ -1259,15 +1358,16 @@ var QApp = (function () {
 
   /* The page view knows the size, turn and typed text of any page. */
   function picture(s, page) {
-    if (s.asked) return;
+    if (s.asked) return Promise.resolve();
     s.asked = true;
     var job = state.job;
-    state.book.then(function (pages) {
+    return state.book.then(function (pages) {
       if (job !== state.job || page >= pages) return null;
       return QPage.info(page);
     }).then(function (info) {
       if (!info || job !== state.job || state.sheets[page] !== s) return;
       s.info = info;
+      s.number = sheetNumber(info);
       s.pictured = true;
       if (!s.ok) {
         s.box = info.box;
@@ -1275,22 +1375,29 @@ var QApp = (function () {
         if (state.current === page && !state.userMoved) state.view = fitView(s, surface.W, surface.H);
       }
       if (hooks.sheet) hooks.sheet(page);
-      if (state.current === page) render();
+      if (state.current === page) render(); else renderSheets();
       requestDraw();
     }).catch(function (err) {
       if (job !== state.job || state.sheets[page] !== s) return;
       s.unseen = String((err && err.message) || err);
       if (state.current === page) render();
+      if (hooks.sheet) hooks.sheet(page);
     });
   }
 
   function place(m) {
-    var again = state.sheets[m.page] === null;
+    /* Someone chose a wall line thickness for this sheet before. */
+    var want = hooks.weight && hooks.weight(m.page);
+    if (want && m.weight !== undefined && m.weight !== want) {
+      state.sheets[m.page] = null;
+      runner.post({ type: 'retake', job: state.job, page: m.page, weight: want });
+      return;
+    }
     var s = state.sheets[m.page] = prepare(m);
     if (hooks.sheet) hooks.sheet(m.page);
     /* Land on the first sheet, then prefer the first one that measured. */
     var landed = state.sheets[state.current];
-    if (again || m.page === state.current) show(m.page);
+    if (m.page === state.current) show(m.page);
     else if (landed && !landed.ok && s.ok && !state.userMoved && !state.chose && !(hooks.busy && hooks.busy())) show(m.page);
     else render();
   }
@@ -1309,7 +1416,15 @@ var QApp = (function () {
       state.done = true;
       render();
       if (hooks.done) hooks.done();
+      lookAhead(job, 0);
     });
+  }
+  /* The other sheets' numbers and mark-ups, one page at a time, once there is
+   * nothing better to do. */
+  function lookAhead(job, page) {
+    if (job !== state.job || page >= state.pages) return;
+    var s = state.sheets[page], next = function () { setTimeout(function () { lookAhead(job, page + 1); }, 0); };
+    if (s) picture(s, page).then(next, next); else next();
   }
 
   runner.on(function (m) {
@@ -1332,14 +1447,17 @@ var QApp = (function () {
   function openFile(file) {
     if (!file) return;
     if (hooks.file && hooks.file(file)) return;
-    file.arrayBuffer().then(function (bytes) { measure(bytes, file.name || 'drawing.pdf', false); },
-      function () { toast('That file could not be read.'); });
+    var turn = ++asked;
+    file.arrayBuffer().then(function (bytes) { measure(bytes, file.name || 'drawing.pdf', false, turn); },
+      function () { if (turn === asked) toast('That file could not be read.'); });
   }
   function openSample(url, name) {
+    var turn = ++asked;
     fetch(asset(url)).then(function (r) {
       if (!r.ok) throw new Error('missing');
       return r.arrayBuffer();
-    }).then(function (bytes) { measure(bytes, name, true); }, function () {
+    }).then(function (bytes) { measure(bytes, name, true, turn); }, function () {
+      if (turn !== asked) return;
       state.sheets = [];
       text('headline', 'Open a PDF to begin');
       text('subline', 'The sample plan is not available here.');
@@ -1392,6 +1510,6 @@ var QApp = (function () {
     VERSION: VERSION, $: $, state: state, hooks: hooks, canvas: canvas, start: start, asset: asset, sheet: current,
     render: render, requestDraw: requestDraw, show: show, units: units, UNITS: UNITS, scaleText: scaleText,
     matrix: function (s) { return matrix(s, state.view); }, toScreen: toScreen, toPage: toPage,
-    toast: toast, copy: copy, save: save, store: store, csvCell: csvCell, text: text, stem: stem, openFile: openFile
+    toast: toast, hush: hush, settle: settle, sheetName: sheetName, reread: reread, picture: function (page) { var s = state.sheets[page]; if (s) picture(s, page); }, copy: copy, save: save, store: store, csvCell: csvCell, text: text, stem: stem, openFile: openFile
   };
 })();

@@ -171,6 +171,52 @@ test('CSV price lists, the way spreadsheets write them', () => {
   refuses('', 'a.csv', /empty/);
 });
 
+test('the app reads what a person plainly meant', () => {
+  const loose = (text) => P.parseCard(text, 'yard.csv', true);
+  const got = loose('Code,Description,Unit,Material Dollars,Labor,Equipment_Dollars,Waste,Min Billable Qty,Order Multiple\r\n' +
+    'dry wall 4x8,Board,Each,18.50,,$ -,5%,"1,000",1\r\nTAPE,Tape,Sq. Ft,2,1,0,0.05,,\r\n');
+  assert.deepEqual(plain(got.card.items.DRY_WALL_4X8), { code: 'DRY_WALL_4X8', description: 'Board', unit: 'ea', material_cents: '1850', labour_cents: '0',
+    equipment_cents: '0', waste_factor: '1/20', min_billable_qty: '1000', order_multiple: '1' });
+  assert.equal(got.card.items.TAPE.unit, 'sqft');
+  const short = loose('code,description,unit,price\nAB,Tape,roll,4\nCD,Glue,ea,5\n');
+  assert.deepEqual(short.filled, ['labour_dollars', 'equipment_dollars', 'waste_factor', 'min_billable_qty']);
+  assert.equal(plain(short.card.items.AB.material_cents), '400');
+  // A missing price is never free, and an odd row is still a fault.
+  const says = (text, pattern) => assert.throws(() => loose(text), pattern);
+  says(HEAD + 'AB,Tape,ea,,1,0,0,0,0', /material_dollars is blank/);
+  says(HEAD + 'AB,Tape,ea,1,0,0,5,0,0', /waste_factor/);
+  says(HEAD + 'AB,Tape,ea,"12,50",0,0,0,0,0', /12,50/);
+  says(HEAD + 'AB,Tape,barrow,1,0,0,0,0,0', /barrow/);
+  says(HEAD + 'A B,Tape,ea,1,0,0,0,0,0\nA_B,Tape,ea,1,0,0,0,0,0', /already in the list/);
+  says('code,description,unit,price\nAB,Tape,ea,4\nCD,Glue,5\n', /Row 3 \(CD\) has 3 cells but there are 4 columns/);
+  says('code,description,unit,price\nAB,Tape,ea,1,200.50\n', /more cells/);
+  says('code,description,unit\nAB,Tape,ea\n', /missing the column material_dollars/);
+});
+
+test('every bad row is named at once', () => {
+  assert.throws(() => P.parseCard(HEAD + 'AB,Tape,ea,,0,0,0,0,0\nCD,Glue,ea,1,0,0,0,0,0\nEF,,ea,1,0,0,0,0,0\n', 'a.csv'), (e) => /Row 2 \(AB\)/.test(e.message) && /Row 4 \(EF\)/.test(e.message));
+  assert.throws(() => P.parseCard(HEAD + Array.from({ length: 30 }, (_, i) => `AB${i},Tape,ea,,0,0,0,0,0`).join('\n'), 'a.csv'), /and 22 more rows/);
+});
+
+test('a description cannot run as a formula in a spreadsheet, and comes back as it was', () => {
+  const c = P.parseCard(HEAD + 'AB,x,ea,1,0,0,0,0,0', 'a.csv').card;
+  for (const words of ['=1+1', '+A1', '-10M bar', '@x', "'quoted", '=HYPERLINK("http://x","y")']) {
+    c.items.AB.description = words;
+    const out = P.cardToCsv(c);
+    assert.ok(!/(^|,)"?[=+@-]/m.test(out), out);
+    assert.equal(P.parseCard(out, 'a.csv').card.items.AB.description, words);
+  }
+});
+
+test('amounts too long to add up are refused at once', () => {
+  const c = card({}, [{}, {}]), started = Date.now();
+  const lines = Array.from({ length: 1000 }, (_, i) => ({ ...line('ITEM_' + (i % 2), 1, 'B' + i % 7), qty: X.q(1n, 10n ** 29n + BigInt(2 * i + 1)) }));
+  const r = P.quote(lines, c, {});
+  assert.equal(r.status, 'ABSTAIN_UNWORKABLE');
+  assert.ok(P.explain(r, c).detail);
+  assert.ok(Date.now() - started < 3000);
+});
+
 test('Excel leaves off blank last columns 16 rows at a time', () => {
   // 40 lines with the header. Lines 17 to 32 have no pack size and no note.
   const file = (short) => HEAD.replace('\r\n', ',notes\r\n') + Array.from({ length: 39 }, (_, i) =>

@@ -44,6 +44,7 @@ test-ui: all dist
 	node tests/ui_smoke.mjs
 	node tests/pageview_smoke.mjs
 	node tests/quote_ui.mjs
+	node tests/quote_edges.mjs
 
 # One file a tester can open with a double click.
 dist: all

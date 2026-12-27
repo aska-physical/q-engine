@@ -94,7 +94,8 @@ var QExact = (function () {
   function from(amount, unit) { return mul(amount, UNITS[unit].per); }
 
   /* A length as people write it, in inches: 4", 8', 12'-6 1/2", 3.5 in, 100 mm,
-   * 2.4m, 10 cm. A bare number takes `unit` when one is given. Null if unclear. */
+   * 2.4m, 2,4 m, 10 cm. A bare number takes `unit` when one is given. Null if
+   * unclear: 3,800 mm could be 3800 or 3.8, so it is not guessed at. */
   function parseLength(text, unit) {
     if (typeof text !== 'string') return null;
     var s = text.trim().replace(/[\u2018\u2019\u2032]/g, "'").replace(/[\u201c\u201d\u2033]|''/g, '"')
@@ -108,8 +109,8 @@ var QExact = (function () {
       if (whole !== undefined && whole.indexOf('.') >= 0) return null;
       return sum(base, frac(n, d));
     }
-    m = new RegExp('^' + NUM + " ?(mm|cm|m)$").exec(s);
-    if (m) return mul(parse(m[1]), { mm: q(5, 127), cm: q(50, 127), m: q(5000, 127) }[m[2]]);
+    m = /^(\d{1,9})(?:\.(\d{1,6})|,(\d{1,2}))? ?(mm|cm|m|met(?:er|re)s?)$/.exec(s);
+    if (m) return mul(parse(m[1] + (m[2] || m[3] ? '.' + (m[2] || m[3]) : '')), { mm: q(5, 127), cm: q(50, 127) }[m[4]] || q(5000, 127));
     /* Feet, then optional inches. */
     m = new RegExp('^' + NUM + " ?(?:'|ft|feet|foot)$").exec(s);
     if (m) return mul(parse(m[1]), q(12));

@@ -17,7 +17,7 @@ try {
   ({ chromium } = createRequire(import.meta.url)('playwright'));
 } catch {
   console.log('skipped: Playwright is not installed');
-  process.exit(0);
+  process.exit(process.env.CI ? 1 : 0);
 }
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..'), web = join(root, 'web');
