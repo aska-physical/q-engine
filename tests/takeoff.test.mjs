@@ -384,7 +384,7 @@ test('recipes that do not work out say what is missing', () => {
   no({ source: floor.key, by: ['0"'] }, 'm3', 'by', /zero/);
   for (const times of ['', '0', '-1', '2x', '1,000', undefined]) no({ source: wall.key, times }, 'lf', 'times', /how many times/);
   no({ source: floor.key, per: { count: '1', amount: '', unit: 'sqft' } }, 'ea', 'per', /both numbers/);
-  no({ source: floor.key, per: { count: '1', amount: '0', unit: 'sqft' } }, 'ea', 'per', /both numbers/);
+  no({ source: floor.key, per: { count: '1', amount: '0', unit: 'sqft' } }, 'ea', 'per', /could not be used: 0\. .*above zero/);
   no({ source: floor.key, per: { count: '1', amount: '32', unit: 'yards' } }, 'ea', 'per', /what one covers/);
   no({ source: '' }, 'ea', 'source', /Pick a measurement/);
   no({ source: 'auto:9:doors' }, 'ea', 'source', /no longer/);
@@ -651,4 +651,40 @@ test('a waiting recipe line remembers which sheet it waits for', () => {
   const file = T.serializeProject({ file: {}, sheets: {}, lines: [line], details: {}, basis: 'material' });
   assert.equal(T.parseProject(file).lines[0].page, 3);
   assert.throws(() => T.parseProject(file.replace('"page":3', '"page":-1')), /damaged/);
+});
+
+test('a sheet squeezed one way stays failed until that way agrees', () => {
+  const across = T.measuredScale([0, 0], [180, 0], L("10'"));
+  const up = T.checkScale(across, [0, 0], [0, 342], L("20'"));
+  assert.equal(up.check.ok, false);
+  const again = T.checkScale(up, [0, 50], [360, 50], L("20'"));
+  assert.equal(again.check.ok, false, 'agreeing across says nothing about up');
+  assert.match(again.check.label, /5\.0% too short.*running the other way does agree/);
+  assert.equal(T.checkScale(again, [0, 60], [360, 60], L("20'")).check.label, again.check.label, 'said once');
+  assert.equal(T.checkScale(again, [0, 0], [0, 360], L("20'")).check.ok, true, 'a misplaced click can be put right');
+  const same = T.checkScale(across, [0, 50], [360, 50], L("20'"));
+  assert.deepEqual([same.check.ok, T.oneWay(same)], [true, true]);
+  assert.match(same.check.label, /running the other way too/);
+  const both = T.checkScale(same, [0, 0], [0, 360], L("20'"));
+  assert.equal(T.oneWay(both), false);
+  assert.equal(T.oneWay(T.checkScale(both, [0, 70], [360, 70], L("20'"))), false, 'and it stays checked both ways');
+});
+
+test('a recipe from two floors is one floor on one sheet', () => {
+  const traced = (pages) => T.sources(pages.map((page) => ({ page, name: '', report: null, scale: quarter, groups: [{ id: 'g' + page, name: 'Floor', kind: 'area', shapes: [box(0, 0, 90, 90)] }] })));
+  const two = traced([0, 1]), of = (o) => ({ ...T.newLine(), code: 'TILE', ...o });
+  const save = (lines) => T.parseTemplate(JSON.stringify(T.toTemplate(lines, two, 'Mine')));
+  const floors = T.fromTemplate(save([of({ source: 'hand:0:g0', batch: 'First' }), of({ source: 'hand:1:g1', batch: 'Second' })]), traced([0]), 0);
+  assert.deepEqual([floors.length, floors.merged], [1, 1]);
+  const twice = T.fromTemplate(save([of({ source: 'hand:0:g0' }), of({ source: 'hand:0:g0' })]), traced([0]), 0);
+  assert.deepEqual([twice.length, twice.merged], [2, 0], 'what one sheet says twice was meant');
+  const differ = T.fromTemplate(save([of({ source: 'hand:0:g0' }), of({ source: 'hand:1:g1', times: '2' })]), traced([0]), 0);
+  assert.equal(differ.length, 2);
+});
+
+test('US tons and square yards are not tonnes', () => {
+  const typed = (amount, unit, sold) => X.str(T.resolve({ ...T.newLine(), code: 'A', source: 'typed', typed: { amount, unit } }, [], { code: 'A', unit: sold }).qty);
+  assert.equal(typed('2000', 'lb', 'ton'), '1');
+  assert.equal(typed('1', 'ton', 't'), '45359237/50000000');
+  assert.equal(typed('90', 'sqft', 'sqyd'), '10');
 });

@@ -36,17 +36,17 @@ var QExact = (function () {
   /* 'n' or 'n/d', the way Python prints a Fraction. */
   function str(a) { return a[1] === 1n ? a[0].toString() : a[0] + '/' + a[1]; }
 
-  /* '12', '0.05', '13/100'. Null for anything else: no signs, no exponents,
+  /* '12', '0.05', '.05', '13/100'. Null for anything else: no signs, no exponents,
    * no more than `places` decimals (6 unless told otherwise). */
   function parse(text, places) {
     if (typeof text !== 'string') return null;
     var s = text.trim(), m = /^(\d{1,30})\s*\/\s*(\d{1,30})$/.exec(s);
     if (m) return BigInt(m[2]) === 0n ? null : q(BigInt(m[1]), BigInt(m[2]));
-    m = /^(\d{1,30})(?:\.(\d+))?$/.exec(s);
+    m = /^(\d{1,30}|(?=\.))(?:\.(\d+))?$/.exec(s);
     if (!m) return null;
     var part = m[2] || '';
     if (part.length > (places === undefined ? 6 : places)) return null;
-    return q(BigInt(m[1] + part), 10n ** BigInt(part.length));
+    return q(BigInt('0' + m[1] + part), 10n ** BigInt(part.length));
   }
 
   /* A measured (floating) number, held to the nearest 1/den. */
@@ -80,6 +80,7 @@ var QExact = (function () {
     'in': { kind: 'length', per: q(1), name: 'in' },
     mm: { kind: 'length', per: q(5, 127), name: 'mm' },
     sqft: { kind: 'area', per: q(144), name: 'sq ft' },
+    sqyd: { kind: 'area', per: q(1296), name: 'sq yd' },
     m2: { kind: 'area', per: q(25000000, 16129), name: 'm²' },
     cuft: { kind: 'volume', per: q(1728), name: 'cu ft' },
     cy: { kind: 'volume', per: q(46656), name: 'cu yd' },
@@ -87,6 +88,7 @@ var QExact = (function () {
     ea: { kind: 'count', per: q(1), name: 'each' },
     kg: { kind: 'weight', per: q(1), name: 'kg' },
     lb: { kind: 'weight', per: q(45359237, 100000000), name: 'lb' },
+    ton: { kind: 'weight', per: q(45359237, 50000), name: 'US ton' },   // 2,000 lb
     t: { kind: 'weight', per: q(1000), name: 'tonne' }
   };
   /* A base quantity (square inches, say) as a number of `unit`. */
@@ -100,7 +102,7 @@ var QExact = (function () {
     if (typeof text !== 'string') return null;
     var s = text.trim().replace(/[\u2018\u2019\u2032]/g, "'").replace(/[\u201c\u201d\u2033]|''/g, '"')
       .replace(/[\u2013\u2014]/g, '-').replace(/\s+/g, ' ').toLowerCase();
-    var NUM = '(\\d{1,9}(?:\\.\\d{1,6})?)', FRAC = '(\\d{1,3})\\/(\\d{1,3})', m;
+    var NUM = '(\\d{1,9}(?:\\.\\d{1,6})?|\\.\\d{1,6})', FRAC = '(\\d{1,3})\\/(\\d{1,3})', m;
     function frac(n, d) { return BigInt(d) === 0n || BigInt(n) >= BigInt(d) ? null : q(BigInt(n), BigInt(d)); }
     function sum(a, b) { return a && b ? add(a, b) : null; }
     function inches(whole, n, d) {
@@ -109,13 +111,13 @@ var QExact = (function () {
       if (whole !== undefined && whole.indexOf('.') >= 0) return null;
       return sum(base, frac(n, d));
     }
-    m = /^(\d{1,9})(?:\.(\d{1,6})|,(\d{1,2}))? ?(mm|cm|m|met(?:er|re)s?)$/.exec(s);
+    m = /^(\d{1,9}|(?=\.))(?:\.(\d{1,6})|,(\d{1,2}))? ?(mm|cm|m|met(?:er|re)s?)$/.exec(s);
     if (m) return mul(parse(m[1] + (m[2] || m[3] ? '.' + (m[2] || m[3]) : '')), { mm: q(5, 127), cm: q(50, 127) }[m[4]] || q(5000, 127));
     /* Feet, then optional inches. */
     m = new RegExp('^' + NUM + " ?(?:'|ft|feet|foot)$").exec(s);
     if (m) return mul(parse(m[1]), q(12));
     m = new RegExp("^(\\d{1,7}) ?(?:'|ft|feet|foot) ?-? ?(?:" + NUM + '(?:[ -]' + FRAC + ')?|' + FRAC + ') ?(?:"|in|inch|inches)?$').exec(s);
-    if (m) {
+    if (m && !/(?:'|t) ?\.\d+$/.test(s)) {   // 12'.5 could be half an inch or half a foot
       var rest = m[2] !== undefined ? inches(m[2], m[3], m[4]) : inches(undefined, m[5], m[6]);
       if (!rest || cmp(rest, q(12)) >= 0) return null;
       return add(q(BigInt(m[1]) * 12n), rest);

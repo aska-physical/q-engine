@@ -320,3 +320,12 @@ test('job rates as typed', () => {
   for (const [k, v] of [['tax', ''], ['tax', '0.13'], ['tax', '101'], ['overhead', '201'], ['profit', '-1'], ['mobilization', ''],
     ['currency', 'dollars']]) assert.equal(P.withRates(c, { [k]: v }).field, k, v);
 });
+
+test('the units of a US price list, and amounts below one', () => {
+  const got = P.parseCard('code,description,unit,price,waste\nASPH,Hot mix,TON,110,.05\nSOD,Sod,SY,.85,\nBASE,Base,sq yd,$.50,\n', 'us.csv', true).card.items;
+  assert.deepEqual(['ASPH', 'SOD', 'BASE'].map((c) => got[c].unit), ['ton', 'sqyd', 'sqyd']);
+  assert.deepEqual(['ASPH', 'SOD', 'BASE'].map((c) => got[c].material_cents), [11000n, 85n, 50n]);
+  assert.equal(X.str(got.ASPH.waste_factor), '1/20');
+  assert.throws(() => P.parseCard('code,description,unit,price\nAB,Tile,ea,\n', 'a.csv', true), /is blank\. Type the price, or 0 if only/);
+  assert.throws(() => P.parseCard('code,description,unit,price\nAB,Tile,ea,.\n', 'a.csv', true), /dollars and cents/);
+});

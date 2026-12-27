@@ -3,7 +3,7 @@
  * The shell is fetched fresh whenever the network answers and falls back to
  * the last good copy when it does not. Nothing a user opens is ever cached:
  * drawings never leave the page's memory. */
-var CACHE = 'q-engine-4';
+var CACHE = 'q-engine-5';
 var SHELL = ['./', 'index.html', 'app.css', 'exact.js', 'pricing.js', 'takeoff.js', 'pageview.js', 'app.js', 'measure.js', 'quote.js',
   'engine.js', 'worker.js', 'qe.wasm', 'icon.svg', 'manifest.webmanifest',
   'fonts/jost.woff2', 'fonts/dm-mono-300.woff2', 'fonts/dm-mono-400.woff2',

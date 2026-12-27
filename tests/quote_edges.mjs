@@ -561,7 +561,216 @@ async function losing() {
   await page.context().close();
 }
 
-const parts = { tracing, pricing, keeping, reading, sheets, clicks, mixing, losing }, only = process.argv[2];
+/* ---- What the third reading found ------------------------------------------------------------------ */
+
+const ready = (page) => page.waitForFunction(() => document.getElementById('card-name').textContent === 'Your prices');
+const strip = (page, dx, dy) => page.evaluate(([x, y]) => { const k = QApp.state.view.k; return [x / k, y / k]; }, [dx, dy]);
+async function near(page, x, y, dx, dy) { const [a, b] = await strip(page, dx, dy); await click(page, x + a, y + b); }
+
+async function scales() {
+  const page = await open();
+  await load(page, typed, 'hand');
+  await scaleUp(page);
+  /* The 20' side taken for 21': the sheet looks squeezed. */
+  await dimension(page, '#scale-check', [70, 200], [70, 560], "21'");
+  check('a failed check is red', /Do not measure/.test(await text(page, 'scale-box')), await text(page, 'scale-box'));
+  await dimension(page, '#scale-check', [100, 200], [820, 200], "40'");
+  check('a dimension the other way does not clear it', /Do not measure/.test(await text(page, 'scale-box')) && /squeezed/.test(await text(page, 'scale-box')), await text(page, 'scale-box'));
+  await dimension(page, '#scale-check', [70, 200], [70, 560], "20'");
+  check('the same one, read right, does', !/Do not measure/.test(await text(page, 'scale-box')), await text(page, 'scale-box'));
+
+  /* Checking in the middle of a trace. */
+  await tool(page, 'area');
+  for (const c of [[100, 200], [820, 200], [820, 560]]) await click(page, ...c);
+  await dimension(page, '#scale-check', [100, 560], [820, 560], "40'");
+  same('the trace waits for the check', await page.locator('#toolbar').isVisible(), true);
+  await click(page, 100, 560);
+  await page.keyboard.press('Enter');
+  await calm(page);
+  same('and is finished after it', await page.locator('#groups b').first().innerText(), '800.0 sq ft');
+
+  /* A strip a few pixels wide, away from any line. */
+  await tool(page, 'area');
+  await click(page, 300, 650);
+  await click(page, 660, 650);
+  await near(page, 660, 650, 0, 4);
+  await near(page, 300, 650, 0, 4);
+  await calm(page);
+  same('a thin strip closes with all four corners', await page.evaluate(() => QApp.doc.sheets[0].groups.at(-1).shapes[0].pts.length), 4);
+
+  /* Zoom to read the number, then type it. */
+  await page.click('#scale-check');
+  await click(page, 100, 200);
+  await click(page, 820, 200);
+  await page.click('#zoom-in');
+  await page.keyboard.type("40'");
+  same('typing goes in the box after a zoom', await page.locator('#tool-length').inputValue(), "40'");
+  await page.keyboard.press('Escape');
+
+  /* Taking back a batch of marks. */
+  await page.click('#zoom-fit');
+  await tool(page, 'count');
+  for (const x of [200, 300, 400]) await click(page, x, 400);
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await calm(page);
+  await page.getByRole('button', { name: 'Add more' }).last().click();
+  for (const x of [500, 600]) await click(page, x, 400);
+  await page.keyboard.press('Enter');
+  await calm(page);
+  await page.getByRole('button', { name: 'Remove last piece' }).last().click();
+  check('it says how many went', /2 marks removed/.test(await toast(page)), await toast(page));
+  await page.click('#toast button');
+  await calm(page);
+  check('and they come back', /Count 1:2/.test(await groups(page)), await groups(page));
+  await page.context().close();
+}
+
+async function carrying() {
+  const page = await open();
+  const rates = () => page.evaluate(() => ['tax', 'overhead', 'profit'].map((k) => document.getElementById('card-' + k).value).join());
+  /* The downloaded sample, filled in, its second row left where it was. */
+  const mine = await put('filled.csv', `${COLUMNS}\n# source: SYNTHETIC_EXAMPLE_DO_NOT_BID\nTILE,Tile,sqft,2.00,1,0,0.10,0,50\n`);
+  const newer = await put('newer.csv', `${COLUMNS}\n# source: SYNTHETIC_EXAMPLE_DO_NOT_BID\nTILE,Tile,sqft,3.00,1,0,0.10,0,50\n`);
+  await load(page, mine, '', '#card-file');
+  await page.waitForFunction(() => /loaded/.test(document.getElementById('toast').textContent));
+  for (const [k, v] of [['tax', '13'], ['overhead', '10'], ['profit', '10']]) { await page.fill('#card-' + k, v); await page.press('#card-' + k, 'Tab'); }
+  await page.click('#card-items');
+  await load(page, newer, '', '#card-file');
+  await page.waitForFunction(() => /13/.test(document.getElementById('toast').textContent));
+  same('what was typed stays, whatever the sample charges', await rates(), '13,10,10');
+  same('the old table is put away', await page.evaluate(() => document.getElementById('items-dialog').open), false);
+  await page.reload();
+  await settled(page, 'ok');
+  await load(page, mine, '', '#card-file');
+  await page.waitForFunction(() => /loaded/.test(document.getElementById('toast').textContent));
+  same('after a reload as well', await rates(), '13,10,10');
+
+  /* The sample's own rates do go. */
+  await page.click('#card-items');
+  await page.click('#card-forget');
+  await page.keyboard.press('Escape');
+  await calm(page);
+  check('the Undo outlives the window it was in', await page.locator('#toast button').isVisible());
+  await load(page, mine, '', '#card-file');
+  await page.waitForFunction(() => /loaded/.test(document.getElementById('toast').textContent));
+  same('made-up rates are dropped', await rates(), ',0,0');
+
+  /* A refused file: the reason goes once the person moves on. */
+  await load(page, await put('blank.csv', 'code,description,unit,price\nAB,Tile,ea,\n'), '', '#card-file');
+  await page.waitForFunction(() => /was not loaded/.test(document.getElementById('card-warn').textContent));
+  await page.fill('#card-tax', '5');
+  await page.press('#card-tax', 'Tab');
+  check('an old refusal does not linger', !/was not loaded/.test(await raw(page, 'card-warn')), await raw(page, 'card-warn'));
+
+  /* A project's prices, and back to one's own. */
+  await page.fill('#card-overhead', '12');
+  await page.press('#card-overhead', 'Tab');
+  await load(page, typed, 'hand');
+  await page.click('#tab-quote');
+  await page.click('#line-add');
+  await set(page, 'code', 'TILE');
+  await set(page, 'source', 'typed');
+  await set(page, 'typed', '100');
+  const file = JSON.parse(await readFile(await download(page, '#project-save'), 'utf8'));
+  const before = await text(page, 'quote-total');
+  file.card.items.forEach((i) => { i.material_cents = 700; });
+  file.card.source = 'THEIRS';
+  await load(page, await put('priced.qproject.json', JSON.stringify(file)), '', '#project-file');
+  await page.waitForFunction(() => document.getElementById('card-name').textContent === 'Prices from the project file');
+  await page.reload();
+  await settled(page, 'ok');
+  await load(page, typed, 'hand');
+  await page.click('#tab-quote');
+  same("the project's prices hold", await text(page, 'card-name'), 'Prices from the project file');
+  await page.click('#card-own');
+  await calm(page);
+  same('one press goes back to your own', await text(page, 'quote-total'), before);
+  await page.click('#toast button');
+  await calm(page);
+  same('and can be undone', await text(page, 'card-name'), 'Prices from the project file');
+  await load(page, newer, '', '#card-file');
+  await page.waitForFunction(() => /loaded/.test(document.getElementById('toast').textContent));
+  same("a list loaded over a project keeps your own tax and markup", await rates(), '5,12,0');
+  await page.context().close();
+}
+
+async function recipes() {
+  const page = await open();
+  await load(page, prices, '', '#card-file');
+  await ready(page);
+  await page.fill('#card-tax', '0');
+  await page.press('#card-tax', 'Tab');
+  const add = async (n) => {
+    await page.click('#line-add');
+    const last = page.locator('[data-line]').last();
+    await last.locator('[data-f="code"]').selectOption('TILE'); await calm(page);
+    await page.locator('[data-line]').last().locator('[data-f="source"]').selectOption({ index: n }); await calm(page);
+  };
+  await load(page, await put('house.pdf', sheet('A-101', 2)), 'hand');
+  await page.click('#tab-measure');
+  for (const n of [0, 1]) { await page.locator('#sheets button').nth(n).click(); await scaleUp(page); await slab(page, 'Floor'); }
+  await page.evaluate(() => {
+    const T = QTakeoff, all = QApp.doc.lines;
+    [0, 1].forEach((p) => { const l = T.newLine(); l.id = 'x' + p; l.code = 'TILE'; l.batch = p ? 'Second' : 'First'; l.source = 'hand:' + p + ':' + QApp.doc.sheets[p].groups[0].id; all.push(l); });
+    QApp.changed();
+  });
+  await calm(page);
+  await page.click('#tab-quote');
+  same('two floors', await text(page, 'quote-total'), 'CAD $3,600.00');
+  await page.click('#recipe-save');
+  await load(page, next, 'hand');
+  await page.click('#tab-measure');
+  await scaleUp(page);
+  await slab(page, 'Floor');
+  await page.click('#tab-quote');
+  await page.click('#recipe-apply');
+  await calm(page);
+  same('one floor of a two floor recipe is one floor', await text(page, 'quote-total'), 'CAD $1,800.00');
+  check('and it says so', /more than one sheet/.test(await toast(page)), await toast(page));
+  await page.evaluate(() => { QApp.doc.lines[0].times = '2'; QApp.changed(); });
+  await page.click('#recipe-apply');
+  await calm(page);
+  same('a line adjusted since is not ordered again', await text(page, 'quote-total'), 'CAD $3,600.00');
+  check('and is named', /TILE already here with different numbers/.test(await toast(page)), await toast(page));
+
+  /* A set opens on its cover; the floor is on a later sheet. */
+  await load(page, await put('with cover.pdf', sheet('A-101', 3)), 'hand');
+  await page.click('#tab-quote');
+  await page.click('#recipe-apply');
+  await page.click('#recipe-apply');
+  same('waiting lines are not added twice', await page.evaluate(() => QApp.doc.lines.length), 1);
+  await page.click('#tab-measure');
+  await page.locator('#sheets button').nth(1).click();
+  await scaleUp(page);
+  await slab(page, 'Floor');
+  await page.click('#tab-quote');
+  same('a recipe used on the cover finds the floor two sheets on', await text(page, 'quote-total'), 'CAD $1,800.00');
+  await page.context().close();
+}
+
+async function clearing() {
+  const page = await open();
+  await load(page, typed, 'hand');
+  await scaleUp(page);
+  await slab(page);
+  await page.waitForTimeout(600);
+  const other = await page.context().newPage();
+  await other.goto(page.url());
+  await settled(other, 'ok');
+  other.on('dialog', (d) => d.accept());
+  await other.locator('#tab-quote').click();
+  await other.click('#clear-all');
+  await page.waitForTimeout(300);
+  const warn = await text(page, 'keep-warn');
+  check('work cleared from another tab is not called changed there', /cleared from another tab/.test(warn) && !/Reload/.test(warn), warn);
+  const asked = said.length;
+  await page.reload();
+  check('and leaving asks first', said.length > asked);
+  await page.context().close();
+}
+
+const parts = { tracing, pricing, keeping, reading, sheets, clicks, mixing, losing, scales, carrying, recipes, clearing }, only = process.argv[2];
 for (const name of Object.keys(parts)) {
   if (only && only !== name) continue;
   try { await parts[name](); } catch (e) { check(name + ' ran to the end', false, String(e.stack).slice(0, 700)); }

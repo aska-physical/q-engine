@@ -20,6 +20,7 @@
   var broken = false;     // the device would not save
   var cardLost = false;   // nor the price list, which is a longer story
   var cleared = false;    // told to forget everything, so nothing is kept again until a drawing is opened
+  var clearedThere = false; // that was done in another tab
   var elsewhere = false;  // the same drawing is being worked on in another tab
   var unkept = false;     // and so there is work here that exists nowhere else
   var stored = null;      // this drawing's saved work, as this tab last read or wrote it
@@ -88,7 +89,7 @@
       notes.push('Some quantities were traced by hand from ' + sheet + '.');
       if (scale && scale.how !== 'sheet' && !scale.check && hand[i].some(function (k) { return k !== 'count'; })) {
         notes.push('The scale of ' + sheet + ' was not checked against a second dimension.');
-      }
+      } else if (T.oneWay(scale) && hand[i].some(function (k) { return k !== 'count'; })) notes.push('The scale of ' + sheet + ' was checked in one direction only.');
     });
     /* The reader sees none of these, and a verified number should not hide them. */
     used().forEach(function (i) {
@@ -141,7 +142,8 @@
   function wants(line) {
     var it = 'Your recipe wants \u201c' + line.wanted + '\u201d';
     if (!line.role) return it + '. That name does not say what it was, so choose what it goes with here.';
-    return it + (state.pages > 1 && line.page !== undefined ? ' from ' + low(sheetName(line.page)) : '') + ', and there is not exactly one there. Trace it with that name, or choose what it goes with.';
+    if (state.pages > 1 && line.page === undefined) return it + '. Trace it with that name on the sheet that shows it, or choose what it goes with.';
+    return it + (state.pages > 1 ? ' from ' + low(sheetName(line.page)) : '') + ', and there is not exactly one there. Trace it with that name, or choose what it goes with.';
   }
   /* Sheets whose automatic numbers are being used and nobody has looked at. */
   function unconfirmed() { return state.sample ? [] : used().filter(function (i) { return !A.wallsOf(i); }); }
@@ -448,6 +450,7 @@
       : n + ' items in ' + card.currency + (home === 'project' ? ', from the project file.' : cardLost ? '. The list is too large to keep here, so load it again next time.' : ', kept on this device only.'));
     /* Prices from elsewhere, or a sample someone has been typing over. */
     $('card-keep-row').hidden = !card || !(home === 'project' || sample && home === 'mine');
+    $('card-own').hidden = !(home === 'project' && A.store('qe-card'));
     $('card-keep').textContent = home === 'project' ? 'Keep these as my prices' : 'These are my real prices now';
     FIELDS.forEach(function (f) {
       var input = $(f[0]);
@@ -455,7 +458,7 @@
       input.placeholder = f[1] === 'tax_rate' ? 'needed' : '0';
     });
     $('card-currency').value = card ? card.currency : '';
-    var odd = cardFault || cardWarnings();
+    var odd = [cardFault, cardWarnings()].filter(Boolean).join('\n\n');
     A.text('card-warn', odd);
     $('card-warn').hidden = !odd;
     $('card-mobilization').value = card && card.mobilization_cents > 0n ? X.money(card.mobilization_cents, true) : '';
@@ -479,6 +482,7 @@
    * called a sample only when real prices are loaded. */
   function edited(next) {
     A.hush();   // an Undo still on offer would take this back as well
+    cardFault = '';
     card = next;
     if (home === 'sample') home = 'mine';
     keepCard();
@@ -488,6 +492,7 @@
   function keepCard() {
     if (home !== 'mine' || !card) return;
     var words = P.serializeCard(card);
+    keep('qe-card-rates', madeUp.join(' '));   // first, so another tab reads both
     try { localStorage.setItem('qe-card', words); cardLost = false; } catch (err) {
       /* An old list must never come back in place of a new one, so it goes, and
        * that may make the room. Failing that, next time starts with the sample. */
@@ -497,11 +502,15 @@
     saved();
   }
   /* The prices as they are, on screen and on the device, to come back to. */
-  function cardNow() { return { card: card, home: home, kept: A.store('qe-card'), lost: cardLost }; }
+  function cardNow() { return { card: card, home: home, kept: A.store('qe-card'), lost: cardLost, made: made0(), rates: A.store('qe-card-rates') }; }
+  function made0() { return madeUp.slice(); }
   function cardBack(was) {
     card = was.card;
     home = was.home;
     cardLost = was.lost;
+    madeUp = was.made;
+    cardFault = '';
+    if (was.rates === null) drop('qe-card-rates'); else keep('qe-card-rates', was.rates);
     if (was.kept === null) drop('qe-card'); else keep('qe-card', was.kept);
     $('item-form').hidden = true;
     renderCard();
@@ -520,6 +529,7 @@
     $(f[0]).addEventListener('change', function () {
       if (!card) return renderCard();
       var words = this.value.trim(), raw = {};
+      typed(f[1]);
       if (!words && f[1] === 'tax_rate') { edited(withCard({ tax_rate: null })); return; }
       raw[f[1].replace('_rate', '')] = words || '0';
       var got = P.withRates(card, raw);
@@ -527,14 +537,20 @@
       edited(got.card);
     });
   });
+  /* Which of the rates are still the sample's. A person may well charge the same
+   * 10%, so typing one makes it theirs, whatever it is. */
+  var RATES = ['tax_rate', 'overhead_rate', 'profit_rate', 'mobilization_cents', 'currency'], madeUp = RATES.slice();
+  function typed(k) { madeUp = madeUp.filter(function (r) { return r !== k; }); }
   $('card-mobilization').addEventListener('change', function () {
     if (!card) return renderCard();
+    typed('mobilization_cents');
     var got = P.withRates(card, { mobilization: this.value.trim() || '0' });
     if (got.error) { A.toast(got.error); renderCard(); return; }
     edited(got.card);
   });
   $('card-currency').addEventListener('change', function () {
     if (!card) return renderCard();
+    typed('currency');
     var got = P.withRates(card, { currency: this.value.trim().toUpperCase() });
     if (got.error) { A.toast(got.error); renderCard(); return; }
     edited(got.card);
@@ -547,10 +563,12 @@
     if (file.size > 5e6) { A.toast('That file is too large to be a price list.'); return; }
     file.text().then(function (words) {
       var got = P.parseCard(words, file.name, true), was = cardNow(), dropped = [], kept = got.filled ? carry(got.card, dropped) : [];
+      if ($('items-dialog').open) $('items-dialog').close();   // what comes next is on the page behind it
       $('item-form').hidden = true;
       cardFault = '';
       card = got.card;
       home = 'mine';
+      madeUp = !got.filled && P.isSample(card) ? RATES.slice() : [];
       keepCard();
       renderCard();
       A.changed();
@@ -563,6 +581,7 @@
       if (!card.tax_rate) { said += ' Now type your tax rate.'; $('card-tax').focus(); }
       A.toast(said, 'Undo', function () { cardBack(was); });
     }).catch(function (err) {
+      if ($('items-dialog').open) $('items-dialog').close();
       tab('quote');
       cardFault = 'That price list was not loaded. ' + String((err && err.message) || err);
       renderCard();
@@ -572,24 +591,31 @@
   }
   /* A spreadsheet of prices says nothing about tax, markup or currency, so those
    * stay as they were typed. The made-up ones of the sample do not. */
+  /* The person's own list, while a project's is in use. */
+  function ownCard() { try { return P.parseCard(A.store('qe-card') || '', 'price-list.json').card; } catch (err) { return null; } }
+  function ownRates() {
+    var kept = A.store('qe-card-rates');
+    return kept === null ? [] : kept.split(' ').filter(function (r) { return RATES.indexOf(r) >= 0; });
+  }
   function carry(next, dropped) {
-    if (home !== 'mine' || !card) return [];
-    var fake = P.isSample(card) ? sampleCard : null, kept = [];
+    /* Over someone's project, the settings to keep are still one's own. */
+    var from = home === 'mine' ? card : home === 'project' ? ownCard() : null, kept = [], fake = home === 'project' ? ownRates() : madeUp;
+    if (!from) return [];
     FIELDS.forEach(function (f) {
-      var v = card[f[1]];
-      if (!v || fake && fake[f[1]] && !X.cmp(v, fake[f[1]])) {
+      var v = from[f[1]];
+      if (!v || fake.indexOf(f[1]) >= 0) {
         if (v && f[1] !== 'tax_rate' && X.cmp(v, X.ZERO)) dropped.push(f[1].replace('_rate', ''));
         return;
       }
       next[f[1]] = v;
       if (f[1] === 'tax_rate' || X.cmp(v, X.ZERO)) kept.push(f[1].replace('_rate', '') + ' ' + X.tidy(X.mul(v, X.q(100)), 3) + '%');
     });
-    if (card.mobilization_cents > 0n && !(fake && fake.mobilization_cents === card.mobilization_cents)) {
-      next.mobilization_cents = card.mobilization_cents;
-      kept.push('fixed charge ' + dollars(card.mobilization_cents));
-    } else if (card.mobilization_cents > 0n) dropped.push('the fixed charge');
-    if (!(fake && fake.currency === card.currency)) { if (next.currency !== card.currency) kept.push(card.currency); next.currency = card.currency; }
-    if (!fake) next.rounding = card.rounding;
+    if (from.mobilization_cents > 0n && fake.indexOf('mobilization_cents') < 0) {
+      next.mobilization_cents = from.mobilization_cents;
+      kept.push('fixed charge ' + dollars(from.mobilization_cents));
+    } else if (from.mobilization_cents > 0n) dropped.push('the fixed charge');
+    if (fake.indexOf('currency') < 0) { if (next.currency !== from.currency) kept.push(from.currency); next.currency = from.currency; }
+    next.rounding = from.rounding;
     return kept;
   }
   function trouble(title, err) {
@@ -599,13 +625,24 @@
   $('card-file').addEventListener('change', function () { if (this.files[0]) loadCard(this.files[0]); this.value = ''; });
   $('card-keep').addEventListener('click', function () {
     if (home === 'mine' && !window.confirm('Have you checked every price in the list? Quotes will no longer be marked as samples.')) return;
-    var was = cardNow();
+    var was = cardNow(), old = home === 'project' && ownCard();
+    if (old && !window.confirm('This puts the ' + count(card) + ' from the project in place of your own list of ' + count(old) + '. Go ahead?')) return;
+    madeUp = [];
     if (home === 'mine') card = withCard({ source: 'TYPED IN THE APP' });
     home = 'mine';
     keepCard();
     renderCard();
     A.changed();
     A.toast(was.home === 'project' && was.kept ? 'Kept as your prices on this device, in place of the list you had.' : 'Kept as your prices on this device.', 'Undo', function () { cardBack(was); });
+  });
+
+  function count(c) { var n = Object.keys(c.items).length; return n + (n === 1 ? ' item' : ' items'); }
+  $('card-own').addEventListener('click', function () {
+    var was = cardNow();
+    myCard();
+    renderCard();
+    A.changed();
+    A.toast('This quote now uses your own prices.', 'Undo', function () { cardBack(was); });
   });
 
   /* The price list, item by item. */
@@ -649,7 +686,7 @@
     form.hidden = false;
     A.text('item-form-title', item ? 'Edit item' : 'New item');
     A.text('item-error', '');
-    if (!f.unit.options.length) ['ea', 'lf', 'ft', 'm', 'sqft', 'm2', 'cuft', 'cy', 'm3', 'kg', 'lb', 't'].forEach(function (u) { f.unit.appendChild(new Option(unitName(u), u)); });
+    if (!f.unit.options.length) ['ea', 'lf', 'ft', 'm', 'sqft', 'm2', 'cuft', 'cy', 'm3', 'kg', 'lb', 'ton', 't', 'sqyd'].forEach(function (u) { f.unit.appendChild(new Option(unitName(u), u)); });
     f.code.value = item ? item.code : '';
     f.description.value = item ? item.description : '';
     f.unit.value = item ? item.unit : 'ea';
@@ -694,8 +731,11 @@
   $('card-csv').addEventListener('click', function () { A.save('price-list.csv', P.cardToCsv(card), 'text/csv'); });
   $('card-json').addEventListener('click', function () { A.save('price-list.json', P.serializeCard(card), 'application/json'); });
   $('card-forget').addEventListener('click', function () {
+    if (home !== 'sample' && !window.confirm('Remove your price list, tax and markup from this device?')) return;
     var was = cardNow();
     drop('qe-card');
+    drop('qe-card-rates');
+    madeUp = RATES.slice();
     card = sampleCard;
     home = 'sample';
     cardLost = false;
@@ -718,18 +758,33 @@
 
   function applyRecipe(template) {
     bind(false);
-    var here = {}, all = T.fromTemplate(template, sources, state.current);
-    doc.lines.forEach(function (l) { here[same(l)] = true; });
-    /* Only against what was here before: a recipe may well say a thing twice. */
-    var lines = all.filter(function (l) { return !here[same(l)]; });
+    var all = T.fromTemplate(template, sources, state.current), here = doc.lines.slice(), changed = [], waits = 0;
+    /* Nothing by that name anywhere yet, so any sheet will do: a set opens on
+     * its cover, and the slab is on a later page. Once one floor has it, a line
+     * asked for on another floor waits for that floor. */
+    all.forEach(function (l) { if (!l.source && l.role && state.pages > 1 && !finds(l, pagesAll()).length) delete l.page; });
+    /* Each line already here answers for one in the recipe. First those that say
+     * exactly the same, then those someone has since adjusted. */
+    function answered(lines, test, then) {
+      return lines.filter(function (l) {
+        for (var i = 0; i < here.length; i++) if (test(l, here[i])) { then(l, here.splice(i, 1)[0]); return false; }
+        return true;
+      });
+    }
+    var lines = answered(all, function (l, h) { return same(l) === same(h); }, function (l) { if (!l.source) waits++; });
+    lines = answered(lines, function (l, h) { return l.code === h.code && goal(l) === goal(h); }, function (l) { changed.push(l.code); });
     lines.forEach(function (l) { l.id = id(); own(l); });
     doc.lines = doc.lines.concat(lines);
     A.changed();
-    return { added: lines.map(function (l) { return l.id; }), here: all.length - lines.length };
+    return { added: lines.map(function (l) { return l.id; }), here: all.length - lines.length, changed: changed, waits: waits, merged: all.merged };
   }
+  function goal(l) { return l.source || 'wants ' + (l.wanted || '') + ' on ' + l.page; }
+  function pagesAll() { var all = []; for (var i = 0; i < state.pages; i++) all.push(i); return all; }
+  /* What a waiting line could mean, looking only at these sheets. */
+  function finds(l, pages) { return pages.map(function (p) { return T.find(l.role, l.wanted, sources, p); }).filter(Boolean); }
   /* Two lines that would order the same thing for the same reason. */
   function same(l) {
-    return JSON.stringify([l.code, tidyName(l.batch).toLowerCase(), l.source || 'wants ' + (l.wanted || '') + ' on ' + l.page, l.times, l.by, l.per && [l.per.count, l.per.amount, l.per.unit], l.note || '']);
+    return JSON.stringify([l.code, tidyName(l.batch).toLowerCase(), goal(l), l.times, l.by, l.per && [l.per.count, l.per.amount, l.per.unit], l.note || '']);
   }
   /* Recipe lines still waiting for a measurement take it once it is there. */
   function bind(tracedOnly) {
@@ -737,8 +792,7 @@
     doc.lines.forEach(function (l) {
       if (l.source || !l.role) return;
       /* On the sheet it was meant for, not whichever happens to be showing. */
-      if (l.page === undefined && state.pages > 1) return;
-      var key = T.find(l.role, l.wanted, sources, l.page === undefined ? 0 : l.page);
+      var hits = finds(l, l.page === undefined ? pagesAll() : [l.page]), key = hits.length === 1 ? hits[0] : '';
       if (!key || tracedOnly && key.indexOf('hand:') !== 0) return;
       l.source = key;
       delete l.wanted;
@@ -765,8 +819,12 @@
     var did = null;
     try { did = applyRecipe(t); } catch (err) { trouble('That recipe could not be used.', err); return; }
     var n = did.added.length;
-    if (!n) { A.toast('Nothing added: all ' + did.here + ' materials are already here.'); return; }
-    A.toast(n + (n === 1 ? ' material' : ' materials') + ' added.' + (did.here ? ' ' + did.here + ' were already here.' : ''), 'Undo', function () {
+    var more = did.changed.length ? ' ' + did.changed.slice(0, 3).join(', ') + (did.changed.length > 3 ? ' and ' + (did.changed.length - 3) + ' more' : '') + ' already here with different numbers, so left alone.' : '';
+    if (did.merged) more += ' The recipe came from more than one sheet, so what they repeat was added once.';
+    if (!n && did.waits) { A.toast('Nothing added: these lines are already here, waiting for their measurements. They fill in when you trace them. For another floor, press this again after that.' + more); return; }
+    if (!n) { A.toast('Nothing added: all ' + did.here + ' materials are already here.' + more); return; }
+    var twins = did.here - did.changed.length;
+    A.toast(n + (n === 1 ? ' material' : ' materials') + ' added.' + (twins ? ' ' + twins + (twins === 1 ? ' was' : ' were') + ' already here.' : '') + more, 'Undo', function () {
       doc.lines = doc.lines.filter(function (l) { return did.added.indexOf(l.id) < 0; });
       A.changed();
     });
@@ -958,9 +1016,9 @@
   }
   var warned = false;
   function saved() {
-    var bad = (broken || elsewhere) && !state.sample;
+    var bad = (broken || elsewhere || clearedThere && touched()) && !state.sample;
     /* At the top, where it is seen. The line at the bottom is not. */
-    var loud = !bad ? '' : elsewhere ? 'Not being saved: this drawing was changed in another tab. Reload to get that version, or press Save project to keep this one.'
+    var loud = !bad ? '' : clearedThere ? 'Everything kept here was cleared from another tab. This drawing is now only on your screen: press Save project to keep it.' : elsewhere ? 'Not being saved: this drawing was changed in another tab. Reload to get that version, or press Save project to keep this one.'
       : 'Not being saved: this browser will not keep your work. Press Save project before you close the page.';
     if ($('keep-warn').textContent !== loud) A.text('keep-warn', loud);
     $('keep-warn').hidden = !loud;
@@ -1000,7 +1058,7 @@
     A.hooks.leaving();
     return unkept && touched() && !window.confirm('This browser is not keeping your work on the drawing that is open. Open another one and lose it?\n\nTo keep it, press Cancel, then Save project.');
   };
-  window.addEventListener('beforeunload', function (e) { if (unkept && !cleared && touched()) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('beforeunload', function (e) { if (unkept && touched()) { e.preventDefault(); e.returnValue = ''; } });
   /* Another tab has saved something. Prices are saved with every edit, so theirs
    * are simply newer. Work on a drawing may differ here, so that is said. */
   window.addEventListener('storage', function (e) {
@@ -1009,12 +1067,14 @@
       renderCard();
       if ($('items-dialog').open) renderItems();
       refresh();
-    } else if (e.key === 'qe-work-' + doc.file.hash && !state.sample) {
+    } else if (e.key === 'qe-work-' + doc.file.hash && !state.sample && !cleared) {
       elsewhere = e.newValue !== stored;   // an Undo there can put back what this tab knows
       if (!elsewhere && unkept) saveSoon();
       saved();
     } else if (e.key === 'qe-cleared' && e.newValue !== null) {
-      cleared = true;
+      cleared = clearedThere = true;
+      elsewhere = false;
+      unkept = touched();
       saved();
     }
   });
@@ -1053,8 +1113,9 @@
     var mineToo = A.store('qe-card');
     card = sampleCard;
     home = 'sample';
+    madeUp = RATES.slice();
     if (!mineToo) return;
-    try { card = P.parseCard(mineToo, 'price-list.json').card; home = 'mine'; } catch (err) {
+    try { card = P.parseCard(mineToo, 'price-list.json').card; home = 'mine'; madeUp = ownRates(); } catch (err) {
       keep('qe-card-kept', mineToo);   // a later version may be able to read it
       trouble('Your saved prices could not be read.', err);
     }
@@ -1063,7 +1124,8 @@
   A.hooks.opened = function (file) {
     if (home === 'project') myCard();
     A.hush();
-    cleared = elsewhere = broken = unkept = warned = false;
+    cardFault = '';
+    cleared = clearedThere = elsewhere = broken = unkept = warned = false;
     coverIn = {};
     stored = null;
     doc.file = { name: file.name, hash: file.hash, pages: 0 };
@@ -1134,7 +1196,7 @@
       if (p.card) P.parseCard(JSON.stringify(p.card), 'project.json');
       if (p.file.hash === doc.file.hash) {
         A.hooks.leaving();
-        cleared = false;
+        cleared = clearedThere = false;
         instead(p, touched() ? project(home === 'project') : '');
         renderCard();
         renderDetails();
@@ -1169,7 +1231,8 @@
     card = sampleCard;
     home = 'sample';
     cleared = true;
-    unkept = false;
+    unkept = clearedThere = false;
+    madeUp = RATES.slice();
     cardLost = false;
     cardFault = '';
     renderCard();

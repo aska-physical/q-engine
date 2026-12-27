@@ -134,8 +134,8 @@ Run on this tree before it was pushed:
 | `make test`: 60 generated sheets against an independently computed answer key; 108 faulty sheets, none accepted; WebAssembly against native on 28 files, byte for byte; certificate tampering; truncated, garbage and bit-flipped files; inflate against zlib on 840 clean and damaged streams | 13 tests pass |
 | AddressSanitizer and UBSan over clean, faulty and hostile inputs | 691 runs, no findings |
 | `tools/quote_parity.py`: the app's prices against `quote_engine.py` on random price lists and orders, to the cent | 40,000 cases, 0 mismatches |
-| Pricing, scale, tracing and recipe rules, each on numbers worked out by hand | 64 tests pass |
-| `make test-ui`: the page in headless Chromium by real clicks and keys, desktop and phone: opening and drawing PDF pages, tracing to a printed quote, and every fault two rounds of hostile testing found | 482 checks pass |
+| Pricing, scale, tracing and recipe rules, each on numbers worked out by hand | 68 tests pass |
+| `make test-ui`: the page in headless Chromium by real clicks and keys, desktop and phone: opening and drawing PDF pages, tracing to a printed quote, and the faults three rounds of hostile testing found | 518 checks pass |
 
 Not tried yet: Firefox, Safari, and a real phone. A price list has been through LibreOffice but not through Excel itself.
 

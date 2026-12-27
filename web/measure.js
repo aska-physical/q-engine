@@ -61,9 +61,12 @@
       A.toast(failed ? 'The scale failed its check. Set it again first, or nothing you trace will count.' : 'Set the scale first. Then lengths and areas mean something.');
       return;
     }
-    drop();
+    /* Setting or checking the scale in the middle of a trace: the trace waits. */
+    var aside = null, short = kind === 'scale' || kind === 'check';
+    if (tool && tool.aside) aside = tool.aside; else if (tool && tool.kind !== 'scale' && tool.kind !== 'check' && tool.pts.length) aside = tool;
+    if (short) tool = null; else { if (aside) tool = aside; aside = null; drop(); }
     state.chose = true;   // the person is at work here, so no other sheet may take over
-    tool = { kind: kind, pts: [], group: group || null, minus: !!minus, at: null, snap: null, page: page(), job: state.job };
+    tool = { aside: aside, kind: kind, pts: [], group: group || null, minus: !!minus, at: null, snap: null, page: page(), job: state.job };
     if (kind !== 'count' && kind !== 'scale' && kind !== 'check') hold();
     canvas.classList.add('tracing');
     toolbar();
@@ -84,20 +87,25 @@
     if (!was || was.job !== state.job || was.pts.length < 2 || was.kind === 'scale' || was.kind === 'check') return;
     A.toast('Trace dropped.', 'Undo', function () {
       if (was.job !== state.job || !state.sheets[was.page]) return;
-      if (tool) drop();   // what is being traced now can be had back in turn
+      if (tool) { if (tool.aside) tool = tool.aside; drop(); }   // what is being traced now can be had back in turn
       A.show(was.page);
-      tool = was;
-      tool.at = tool.snap = null;
-      canvas.classList.add('tracing');
-      render();
-      toolbar();
-      canvas.focus({ preventScroll: true });
-      A.requestDraw();
+      resume(was);
     });
   }
-  function cancel() { drop(); stop(); }
+  function resume(was) {
+    tool = was;
+    tool.at = tool.snap = null;
+    canvas.classList.add('tracing');
+    render();
+    toolbar();
+    canvas.focus({ preventScroll: true });
+    A.requestDraw();
+  }
+  function cancel() { if (!tool.aside) drop(); stop(); }
   function stop() {
+    var after = tool && tool.aside;
     tool = null;
+    if (after && after.job === state.job && after.page === page()) { resume(after); return; }
     /* Hiding the box the cursor is in would send it to the top of the page. */
     if ($('toolbar').contains(document.activeElement)) canvas.focus({ preventScroll: true });
     canvas.classList.remove('tracing');
@@ -185,7 +193,15 @@
       /* Closed by the first corner itself. The far corner of a narrow strip can
        * be as near on screen, and leaving it out would halve the area. */
       var m = A.matrix(A.sheet()), first = A.toScreen(m, tool.pts[0][0], tool.pts[0][1]), here = A.toScreen(m, p[0], p[1]);
-      if (Math.hypot(first[0] - here[0], first[1] - here[1]) < (tool.snap ? 2 : touch ? 8 : 5)) { finish(); return true; }
+      var off = Math.hypot(first[0] - here[0], first[1] - here[1]);
+      if (Math.min(off, Math.hypot(first[0] - at[0], first[1] - at[1])) < (touch ? 8 : 5)) {
+        /* Near but not on it: the click counts as a corner as well, unless the
+         * outline would then cross itself. */
+        var whole = off > 2 && { pts: tool.pts.concat([[p[0], p[1]]]), minus: tool.minus };
+        if (whole && !T.measureShape('area', whole, scaleOf(page())).problem) tool.pts = whole.pts;
+        finish();
+        return true;
+      }
     }
     add(p, at);
     return true;
@@ -197,7 +213,7 @@
   };
   A.hooks.busy = function () { return !!tool; };
   /* Another sheet, or `gone`: another drawing, where these corners mean nothing. */
-  A.hooks.left = function (gone) { editing = false; if (!tool) return; if (!gone) drop(); stop(); };
+  A.hooks.left = function (gone) { editing = false; if (!tool) return; if (tool.aside) tool = tool.aside; if (!gone) drop(); tool = null; stop(); };
   A.hooks.key = function (e) {
     if (!tool) return false;
     if (e.key === 'Enter') finish();
@@ -226,6 +242,10 @@
     if (tool && !$('tool-form').hidden) setTimeout(function () { if (tool && !$('tool-form').hidden) $('tool-length').focus({ preventScroll: true }); }, 0);
   });
   canvas.addEventListener('mousedown', function (e) { if (Date.now() - closed < 450) e.preventDefault(); });
+  /* Zooming to read a number, then typing it: the cursor comes back. */
+  ['zoom-in', 'zoom-out', 'zoom-fit', 'units-imperial', 'units-metric'].forEach(function (name) {
+    $(name).addEventListener('click', function (e) { if (tool && e.detail) ($('tool-form').hidden ? canvas : $('tool-length')).focus({ preventScroll: true }); });
+  });
   $('viewer').addEventListener('keydown', function (e) { if (tool && e.key === 'Escape' && e.target !== canvas) { e.preventDefault(); cancel(); } });
   canvas.addEventListener('pointerleave', function () { if (tool) { tool.at = tool.snap = null; A.requestDraw(); } });
 
@@ -283,7 +303,7 @@
       /* Clicks that prove nothing either way leave an earlier check standing. */
       if (next.check.error === null) { A.toast(next.check.label); return; }
       sheet.scale = next;
-      A.toast(sheet.scale.check.ok ? 'The two dimensions agree.' : 'The two dimensions do not agree. Look at the scale box.');
+      A.toast(T.oneWay(sheet.scale) ? 'They agree. Now check one running the other way.' : sheet.scale.check.ok ? 'The two dimensions agree.' : 'The two dimensions do not agree. Look at the scale box.');
     }
     A.changed();
   });
@@ -556,8 +576,15 @@
         row.appendChild(cut);
       }
       if (g.shapes.length > 1) {
-        var back = el('button', 'link', 'Undo last');
-        back.addEventListener('click', function () { g.shapes.pop(); A.changed(); render(); A.requestDraw(); });
+        var back = el('button', 'link', 'Remove last piece');
+        back.addEventListener('click', function () {
+          var lost = g.shapes.pop(), n = lost.pts.length, redraw = function () { A.changed(); render(); A.requestDraw(); };
+          redraw();
+          A.toast((g.kind === 'count' ? n + (n === 1 ? ' mark' : ' marks') : 'The last piece') + ' removed from ' + g.name + '.', 'Undo', function () {
+            if (sheet.groups.indexOf(g) >= 0) g.shapes.push(lost);
+            redraw();
+          });
+        });
         row.appendChild(back);
       }
       var gone = el('button', 'link', 'Delete');

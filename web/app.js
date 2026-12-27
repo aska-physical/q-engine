@@ -957,8 +957,10 @@ var QApp = (function () {
     return 'Sheet ' + (i + 1) + (s && s.number ? ' (' + s.number + ')' : '');
   }
 
-  function renderSheets() {
-    var nav = $('sheets');
+  var pressed = false, moving = false, popup = null, held = {};   // see settle()
+  function renderSheets() { settle('sheets', drawSheets); }
+  function drawSheets() {
+    var nav = $('sheets'), had = Array.prototype.indexOf.call(nav.children, document.activeElement);
     nav.hidden = state.pages < 2;
     if (nav.hidden) return;
     nav.textContent = '';
@@ -974,6 +976,7 @@ var QApp = (function () {
       b.addEventListener('click', function () { state.chose = true; show(i); });
       nav.appendChild(b);
     })(i);
+    if (had >= 0 && nav.children[had]) nav.children[had].focus({ preventScroll: true });
   }
 
   function renderDoc() {
@@ -1120,6 +1123,10 @@ var QApp = (function () {
   /* ---- Copy, CSV, print ------------------------------------------------------- */
 
   var toastTimer = 0;
+  /* A note inside a dialog that closes comes out with it: its Undo still counts. */
+  Array.prototype.forEach.call(document.querySelectorAll('dialog'), function (d) {
+    d.addEventListener('close', function () { if (d.contains($('toast'))) document.body.appendChild($('toast')); });
+  });
   function hush() { clearTimeout(toastTimer); $('toast').hidden = true; }
   /* A passing note, with one thing to press if it can be taken back. */
   function toast(message, action, fn) {
@@ -1270,7 +1277,6 @@ var QApp = (function () {
   /* A list drawn again while a finger is down, or while the cursor is on its way
    * to the next box, takes that box away: the click is lost and so is whatever is
    * typed next. So a redraw waits until the press and the move are over. */
-  var pressed = false, moving = false, popup = null, held = {};
   function settle(key, fn) {
     if (pressed || moving || popup) { held[key] = fn; return; }
     delete held[key];

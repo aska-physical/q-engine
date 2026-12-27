@@ -17,7 +17,8 @@ test('fractions', () => {
 });
 
 test('numbers are read strictly', () => {
-  for (const bad of ['', ' ', '-1', '+1', '1e3', '1.', '.5', '1/0', '1,000', 'x', '0.1234567', '1/2/3', '0x10']) assert.equal(X.parse(bad), null, bad);
+  assert.equal(X.str(X.parse('.0165')), '33/2000');
+  for (const bad of ['', ' ', '-1', '+1', '1e3', '1.', '.', '.5.', '1/0', '1,000', 'x', '0.1234567', '1/2/3', '0x10']) assert.equal(X.parse(bad), null, bad);
   assert.equal(X.parse(0.13), null);
   assert.equal(s(X.parse(' 13 / 100 ')), '13/100');
   assert.equal(X.parse('1.005', 2), null);
@@ -39,6 +40,8 @@ test('lengths as people write them', () => {
     '12\u2019-6\u201d': '150', "0'-6\"": '6', "9'-3-1/4\"": '445/4', "5' 1/2\"": '121/2' };
   for (const [text, want] of Object.entries(good)) assert.equal(s(X.parseLength(text)), want, text);
   for (const bad of ['', '4', 'four', "12'-13\"", '-4"', '4 1/0"', '4 5/4"', '4""', "4'5'", '1.5 1/2"', '4 km', '1e3 mm']) assert.equal(X.parseLength(bad), null, bad);
+  assert.deepEqual([".25'", '.5"', '.5 m', "5'-.5\""].map((t) => s(X.parseLength(t))), ['3', '1/2', '2500/127', '121/2']);
+  assert.equal(X.parseLength("12'.5"), null, 'half an inch or half a foot');
   assert.equal(s(X.parseLength('4', 'in')), '4');
   assert.equal(s(X.parseLength('100', 'mm')), '500/127');
   assert.equal(X.parseLength('4', 'sqft'), null);

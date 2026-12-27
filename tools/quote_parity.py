@@ -26,7 +26,7 @@ from fractions import Fraction
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-UNITS = ["m", "m2", "m3", "ft", "lf", "sqft", "cuft", "cy", "ea", "kg", "lb", "t"]
+UNITS = ["m", "m2", "m3", "ft", "lf", "sqft", "cuft", "cy", "ea", "kg", "lb", "t", "ton", "sqyd"]
 RATES = ["tax_rate", "overhead_rate", "profit_rate"]
 NUMBERS = ["waste_factor", "min_billable_qty", "order_multiple"]
 CENTS = ["material_cents", "labour_cents", "equipment_cents"]

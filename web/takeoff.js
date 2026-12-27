@@ -103,9 +103,15 @@ var QTakeoff = (function () {
   function usable(scale) { return !!scale && finite(scale.inchesPerPoint) && scale.inchesPerPoint > 1e-4 && scale.inchesPerPoint < 1e4; }
 
   /* The same scale with `check` filled in. A failed check stops measuring. */
+  /* Which way a line runs. Paper is squeezed along one side or the other. */
+  function way(a, b) { return Math.abs(a[0] - b[0]) >= Math.abs(a[1] - b[1]) ? 'x' : 'y'; }
+  function oneWay(scale) { return !!scale && !!scale.line && !!scale.check && scale.check.ok && scale.check.way === way(scale.line[0], scale.line[1]); }
+
   function checkScale(scale, p1, p2, length, metric) {
+    var before = scale && scale.check;
     function mark(ok, error, label) {
       var out = { inchesPerPoint: scale.inchesPerPoint, how: scale.how, label: scale.label, check: { ok: ok, error: error, label: label } };
+      if (error !== null) out.check.way = way(p1, p2);
       if (scale.line) out.line = scale.line;
       return out;
     }
@@ -119,7 +125,19 @@ var QTakeoff = (function () {
     }
     var got = gap(p1, p2) * scale.inchesPerPoint, error = got / want - 1;
     var says = 'The drawing says ' + lengthText(want, metric) + ' and this scale gives ' + lengthText(got, metric);
-    if (Math.abs(error) <= AGREE) return mark(true, error, 'Checked. ' + says + '.');
+    if (Math.abs(error) <= AGREE) {
+      var same = scale.line && way(scale.line[0], scale.line[1]) === way(p1, p2), out;
+      /* A dimension across says nothing about one that failed going up. */
+      if (before && !before.ok && before.way && before.way !== way(p1, p2)) {
+        var also = ' A dimension running the other way does agree, so the sheet may be squeezed one way. Areas and lengths from it would be wrong.';
+        out = mark(false, before.error, before.label.replace(also, '') + also);
+        out.check.way = before.way;
+        return out;
+      }
+      /* Nor does it take back one that already passed. */
+      if (same && before && before.ok && before.way && before.way !== way(p1, p2)) { out = mark(true, before.error, before.label); out.check.way = before.way; return out; }
+      return mark(true, error, 'Checked. ' + says + '.' + (same ? ' Both dimensions run the same way. Check one running the other way too, in case the sheet was squeezed.' : ''));
+    }
     var times = want / got, hint = '';
     [[2, 'half size'], [Math.SQRT2, 'one paper size smaller'], [0.5, 'double size'], [Math.SQRT1_2, 'one paper size larger']].forEach(function (k) {
       if (Math.abs(times / k[0] - 1) < 0.02) hint = ' The sheet may have been printed at ' + k[1] + '.';
@@ -396,7 +414,7 @@ var QTakeoff = (function () {
     }
     c = corners(pts, true);
     if (c.length < 3) return no('An area needs at least three corners. Finish it or delete it.');
-    if (crossesItself(c)) return no('The outline crosses or touches itself, so its area would be wrong. Trace it again without crossing.');
+    if (crossesItself(c)) return no('The outline crosses or touches itself, so its area would be wrong. While tracing, Undo takes back the last corner.');
     var area = X.near(shoelace(pts) * scale.inchesPerPoint * scale.inchesPerPoint, 1);
     return area && area[0] === 0n ? no('This outline has no area. Trace it again.') : yes(area);
   }
@@ -779,7 +797,9 @@ var QTakeoff = (function () {
     var per = line.per || null, each = per && unitOf(per.unit);
     if (per) {
       if (!each) return stop('per', 'Pick what one covers: square feet, feet, or something else.');
-      if (!positive(per.count) || !positive(per.amount)) return stop('per', 'Fill in both numbers, like 1 for every 32 sq ft.');
+      if (!String(per.count).trim() || !String(per.amount).trim()) return stop('per', 'Fill in both numbers, like 1 for every 32 sq ft.');
+      var odd = [per.count, per.amount].filter(function (n) { return !positive(n); })[0];
+      if (odd !== undefined) return stop('per', 'This number could not be used: ' + String(odd).trim() + '. Write it plainly and above zero, like 32 or 0.0165, with at most 6 decimals.');
       /* '1 for every 32 sq ft' was true of the sheet it was written for. It says
        * nothing about a different material, or the same one sold another way. */
       if ((per.item && item.code && per.item !== item.code) || (per.sold && per.sold !== item.unit)) {
@@ -908,6 +928,9 @@ var QTakeoff = (function () {
       var u = usage(line, 'line ' + (i + 1)), s = (all || []).filter(function (o) { return o.key === line.source; })[0];
       u.role = line.source === 'typed' ? { how: 'typed', unit: typedOf(line.typed, 'line ' + (i + 1)).unit } : s ? s.role || null : line.role || null;
       u.wanted = (s ? s.label : line.wanted || '').slice(0, 200);
+      /* Not to find it again, only to tell one floor's lines from another's. */
+      var from = s ? s.sheet : line.page;
+      if (Number.isInteger(from)) u.sheet = from;
       return u;
     }) };
   }
@@ -929,10 +952,11 @@ var QTakeoff = (function () {
     if (raw.version !== 1) throw new Error('This recipe was saved by a newer version of the app.');
     return { format: TEMPLATE, version: 1, name: string(raw.name, 'the recipe name', 200), lines: array(raw.lines, 'the recipe', 2000).map(function (line, i) {
       var what = 'line ' + (i + 1);
-      object(line, what, ['code', 'batch', 'times', 'by', 'per', 'note', 'role', 'wanted']);
+      object(line, what, ['code', 'batch', 'times', 'by', 'per', 'note', 'role', 'wanted', 'sheet']);
       var u = usage(line, what);
       u.role = checkRole(line.role, what + ', measurement');
       u.wanted = string(line.wanted === undefined ? '' : line.wanted, what + ', measurement', 200);
+      if (line.sheet !== undefined) { if (!Number.isInteger(line.sheet) || line.sheet < 0) bad(what + ' is damaged'); u.sheet = line.sheet; }
       return u;
     }) };
   }
@@ -959,9 +983,21 @@ var QTakeoff = (function () {
 
   /* The recipe applied to a sheet. A line finds its amount when exactly one
    * thing on the sheet is that kind of thing. Otherwise it comes back with no
-   * source, and `wanted` says what to look for. */
+   * source, and `wanted` says what to look for.
+   *
+   * A recipe saved from two floors says 'tile on Floor' twice. On one sheet
+   * that is one floor, so what a second sheet repeats is left out, and counted
+   * in `merged`. What one sheet says twice it meant twice. */
   function fromTemplate(template, all, page) {
-    return checkTemplate(template).lines.map(function (u) {
+    var first = Object.create(null), merged = 0;
+    var lines = checkTemplate(template).lines.filter(function (u) {
+      if (u.sheet === undefined || !u.role) return true;
+      var key = JSON.stringify([u.code, String(u.times).trim(), u.by, u.per && [u.per.count, u.per.amount, u.per.unit], u.role.how, u.role.kind, squash(u.role.name || '')]);
+      if (first[key] === undefined) first[key] = u.sheet;
+      if (first[key] === u.sheet) return true;
+      merged++;
+      return false;
+    }).map(function (u) {
       var line = newLine(), r = u.role;
       ['code', 'batch', 'times', 'by', 'per', 'note'].forEach(function (k) { line[k] = u[k]; });
       if (r && r.how === 'typed') { line.source = 'typed'; line.typed.unit = r.unit; return line; }
@@ -970,6 +1006,8 @@ var QTakeoff = (function () {
       if (!line.source) { line.wanted = u.wanted; line.role = r; if (Number.isInteger(page)) line.page = page; }
       return line;
     });
+    lines.merged = merged;
+    return lines;
   }
 
   /* ---- Project files --------------------------------------------------------------- */
@@ -985,9 +1023,10 @@ var QTakeoff = (function () {
     var says = out.how === 'printed' ? printedScale(out.label) : null;
     if (out.how === 'printed' && !(says && Math.abs(says.inchesPerPoint / out.inchesPerPoint - 1) < 1e-9)) bad(what + ' does not match its label');
     if (s.check !== null) {
-      object(s.check, what, ['ok', 'error', 'label']);
+      object(s.check, what, ['ok', 'error', 'label', 'way']);
       if (typeof s.check.ok !== 'boolean' || (s.check.error !== null && !finite(s.check.error)) || (s.check.ok && !(finite(s.check.error) && Math.abs(s.check.error) <= AGREE))) bad(what + ' is damaged');
-      out.check = { ok: s.check.ok, error: s.check.error, label: string(s.check.label, what, 500) };
+      out.check = { ok: s.check.ok, error: s.check.error, label: string(s.check.label, what, 1000) };
+      if (s.check.way !== undefined) out.check.way = one(s.check.way, ['x', 'y'], what);
     }
     if (s.line !== undefined) {
       if (!Array.isArray(s.line) || s.line.length !== 2 || !s.line.every(isPoint)) bad(what + ' is damaged');
@@ -1099,7 +1138,7 @@ var QTakeoff = (function () {
     }));
   }
 
-  return { MIN_LINE: MIN_LINE, SCALES: SCALES, printedScale: printedScale, measuredScale: measuredScale, checkScale: checkScale, sheetScale: sheetScale, findScales: findScales,
+  return { MIN_LINE: MIN_LINE, SCALES: SCALES, printedScale: printedScale, measuredScale: measuredScale, checkScale: checkScale, oneWay: oneWay, sheetScale: sheetScale, findScales: findScales,
     around: around, find: find, measure: measure, measureShape: measureShape, makeSnapper: makeSnapper, ortho: ortho,
     roomNames: roomNames, sources: sources, newLine: newLine, resolve: resolve,
     toTemplate: toTemplate, parseTemplate: parseTemplate, fromTemplate: fromTemplate,

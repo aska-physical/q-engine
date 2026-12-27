@@ -9,7 +9,7 @@ var QPricing = (function () {
 
   var X = typeof QExact !== 'undefined' ? QExact : require('./exact.js');
 
-  var UNITS = ['m', 'm2', 'm3', 'ft', 'lf', 'sqft', 'cuft', 'cy', 'ea', 'kg', 'lb', 't'];
+  var UNITS = ['m', 'm2', 'm3', 'ft', 'lf', 'sqft', 'cuft', 'cy', 'ea', 'kg', 'lb', 't', 'ton', 'sqyd'];
   var ROUNDING = ['half_up_cent', 'ceil_cent', 'ceil_dollar'];
   var CARD_KEYS = ['schema_version', 'source', 'currency', 'tax_rate', 'overhead_rate', 'profit_rate',
     'mobilization_cents', 'rounding', 'items'];
@@ -27,7 +27,8 @@ var QPricing = (function () {
   /* What people call these things in a spreadsheet, for the app's own loader. */
   var ALSO = { ea: 'each pc pcs piece pieces unit units sheet sheets roll rolls bag bags box boxes pail pails bundle bundles', lf: 'linft linealft lnft linearft linearfoot linearfeet', ft: 'foot feet', sqft: 'sf ft2 sqfeet squarefeet squarefoot squareft',
     cuft: 'cf ft3 cubicfeet cubicfoot', cy: 'cuyd yd3 cubicyard cubicyards', m: 'metre metres meter meters lm', m2: 'sqm squaremetre squaremetres squaremeter squaremeters',
-    m3: 'cum cubicmetre cubicmetres cubicmeter cubicmeters', kg: 'kgs kilogram kilograms', lb: 'lbs pound pounds', t: 'tonne tonnes' };
+    m3: 'cum cubicmetre cubicmetres cubicmeter cubicmeters', kg: 'kgs kilogram kilograms', lb: 'lbs pound pounds', t: 'tonne tonnes metricton metrictons',
+    ton: 'tons shortton shorttons uston ustons', sqyd: 'sy sqyds yd2 squareyard squareyards' };
   var HEADS = { material: 'material_dollars', price: 'material_dollars', unitprice: 'material_dollars', labordollars: 'labour_dollars', labour: 'labour_dollars', labor: 'labour_dollars',
     equipment: 'equipment_dollars', waste: 'waste_factor', itemcode: 'code', sku: 'code' };
 
@@ -87,10 +88,10 @@ var QPricing = (function () {
   }
   /* '12.50', '$1,200.50'. Commas count only as proper thousands separators. */
   function readDollars(v, where) {
-    var s = strip(v, where), m = /^\$? ?((?:[1-9][0-9]{0,2}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?)$/.exec(s);
+    var s = strip(v, where), m = /^\$? ?(?=\.?[0-9])((?:[1-9][0-9]{0,2}(?:,[0-9]{3})+|[0-9]*)(?:\.[0-9]{1,2})?)$/.exec(s);
     var f = m && X.parse(m[1].replace(/,/g, ''), 2);
     if (!f) {
-      fail(where + (s ? ' is ' + show(v) + '. Write dollars and cents, such as 12.50.' : ' is blank. Type 0 if there is none.'));
+      fail(where + (s ? ' is ' + show(v) + '. Write dollars and cents, such as 12.50.' : ' is blank. ' + (/material/.test(where) ? 'Type the price, or 0 if only labour or equipment is charged.' : 'Type 0 if there is none.')));
     }
     return readCents(X.mul(f, X.q(100))[0], where);
   }
@@ -289,7 +290,7 @@ var QPricing = (function () {
           var u = s.toLowerCase().replace(/\u00b2/g, '2').replace(/\u00b3/g, '3').replace(/[^a-z0-9]+/g, '');
           r.cells[i] = Object.keys(ALSO).filter(function (o) { return o === u || ALSO[o].split(' ').indexOf(u) >= 0; })[0] || v;
         } else if (/^(labour|equipment)_dollars$/.test(k)) { if (/^(\$ ?)?-?$/.test(s)) r.cells[i] = '0'; }
-        else if (k === 'waste_factor' && (m = /^(\d{1,3}(?:\.\d{1,4})?) ?%$/.exec(s))) r.cells[i] = X.str(X.div(X.parse(m[1]), X.q(100)));
+        else if (k === 'waste_factor' && (m = /^((?:\d{1,3}|(?=\.))(?:\.\d{1,4})?) ?%$/.exec(s))) r.cells[i] = X.str(X.div(X.parse(m[1]), X.q(100)));
         else if (/^(min_billable_qty|order_multiple)$/.test(k) && /^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/.test(s)) r.cells[i] = s.replace(/,/g, '');
       });
     });

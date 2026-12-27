@@ -439,6 +439,7 @@ dialog h2 { margin: 0; font-size: 18px; font-weight: 500; }
   #items th:nth-child(n+4):nth-child(-n+7), #items td:nth-child(n+4):nth-child(-n+7) { display: none; }
   #items .link { display: block; min-height: 40px; }
   #items .link + .link { margin-left: 0; }
+  #items td:first-child { overflow-wrap: anywhere; }
   .line.open { margin: 0 -16px; padding: 0 16px; }
   .tool-buttons .chip { min-height: 40px; }
   .toolbar { top: 8px; left: 8px; right: 8px; max-width: calc(100% - 16px); }
